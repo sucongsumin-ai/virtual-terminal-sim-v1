@@ -1,0 +1,134 @@
+{
+  "scene_id": "corridor_lab",
+  "name": "科研楼标准走廊",
+  "description": "40m × 15m 科研楼走廊、两侧实验室玻璃门、结构立柱、转角盲区、电梯厅与狭窄门厅",
+  "width": 40.0,
+  "height": 15.0,
+  "grid_resolution": 0.5,
+  "floors": [
+    { "floor_id": "1F", "floor_idx": 0, "name": "1F 科研走廊", "elevation_z": 0.0 }
+  ],
+  "zones": [
+    {
+      "id": "main_corridor",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 1.0, "y": 4.0, "w": 38.0, "h": 7.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "主走廊"
+    },
+    {
+      "id": "west_lobby",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 1.0, "y": 1.0, "w": 9.0, "h": 13.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "电梯厅"
+    },
+    {
+      "id": "east_bay",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 30.0, "y": 1.0, "w": 9.0, "h": 13.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "东侧转角盲区"
+    },
+    {
+      "id": "narrow_alcove",
+      "floor_idx": 0,
+      "terrain": "NARROW_PASS",
+      "x": 18.0, "y": 11.0, "w": 6.0, "h": 3.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "狭窄设备间门厅（仅机器狗）"
+    },
+    {
+      "id": "charging_zone",
+      "floor_idx": 0,
+      "terrain": "CHARGING_ZONE",
+      "x": 1.5, "y": 6.0, "w": 2.5, "h": 3.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "墙边充电区"
+    }
+  ],
+  "portals": [],
+  "structures": [
+    { "type": "wall", "floor_idx": 0, "x": 0.0, "y": 0.0, "w": 40.0, "h": 0.5, "z": 0.0, "height_z": 3.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 0.0, "y": 14.5, "w": 40.0, "h": 0.5, "z": 0.0, "height_z": 3.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 0.0, "y": 0.5, "w": 0.5, "h": 14.0, "z": 0.0, "height_z": 3.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 39.5, "y": 0.5, "w": 0.5, "h": 14.0, "z": 0.0, "height_z": 3.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 10.0, "y": 0.5, "w": 20.0, "h": 3.2, "z": 0.0, "height_z": 3.0, "blocks": true, "label": "北侧实验室" },
+    { "type": "glass_door", "floor_idx": 0, "x": 12.5, "y": 3.7, "w": 4.0, "h": 0.25, "z": 0.0, "height_z": 2.5, "blocks": false, "label": "Lab-101 玻璃门" },
+    { "type": "glass_door", "floor_idx": 0, "x": 22.5, "y": 3.7, "w": 4.0, "h": 0.25, "z": 0.0, "height_z": 2.5, "blocks": false, "label": "Lab-102 玻璃门" },
+    { "type": "wall", "floor_idx": 0, "x": 10.0, "y": 11.3, "w": 7.8, "h": 3.2, "z": 0.0, "height_z": 3.0, "blocks": true, "label": "南侧机房A" },
+    { "type": "wall", "floor_idx": 0, "x": 24.2, "y": 11.3, "w": 5.8, "h": 3.2, "z": 0.0, "height_z": 3.0, "blocks": true, "label": "南侧机房B" },
+    { "type": "glass_door", "floor_idx": 0, "x": 12.0, "y": 11.05, "w": 3.5, "h": 0.25, "z": 0.0, "height_z": 2.5, "blocks": false },
+    { "type": "pillar", "floor_idx": 0, "x": 15.0, "y": 6.8, "w": 0.9, "h": 0.9, "z": 0.0, "height_z": 3.2, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 25.0, "y": 6.8, "w": 0.9, "h": 0.9, "z": 0.0, "height_z": 3.2, "blocks": true },
+    { "type": "charging_pile", "floor_idx": 0, "x": 0.6, "y": 6.8, "w": 0.7, "h": 1.4, "z": 0.0, "height_z": 1.6, "blocks": false, "label": "充电桩" }
+  ],
+  "spawns": {
+    "ugv_01": { "x": 4.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
+    "dog_01": { "x": 4.5, "y": 5.2, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+  },
+  "charging_points": [
+    { "id": "CHG_1F", "name": "1F 墙边充电桩", "x": 2.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+  ],
+  "preset_obstacle": {
+    "id": "OBS_CORRIDOR",
+    "name": "走廊临时纸箱障碍",
+    "x": 20.0,
+    "y": 6.2,
+    "w": 1.6,
+    "h": 2.4,
+    "z": 0.0,
+    "floor_idx": 0
+  },
+  "waypoints": [
+    { "point_id": "P01", "name": "1F_电梯厅起点", "x": 5.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P02", "name": "Lab101_门前", "x": 14.0, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P03", "name": "走廊中段", "x": 20.5, "y": 8.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P04", "name": "Lab102_门前", "x": 26.5, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P05", "name": "东侧北盲区_A", "x": 35.0, "y": 2.8, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P06", "name": "东侧南盲区_B", "x": 35.0, "y": 12.2, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P07", "name": "狭窄设备间(仅狗)", "x": 21.0, "y": 12.6, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "terrain": "NARROW_PASS" },
+    { "point_id": "P08", "name": "电梯厅北角", "x": 5.5, "y": 2.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" }
+  ],
+  "templates": [
+    {
+      "template_id": "corridor_ugv_dwell",
+      "name": "机器车：走廊多点升杆停泊",
+      "terminal_id": "ugv_01",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        { "point_id": "P02", "name": "Lab101_门前", "x": 14.0, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.1, "gimbal_yaw": 45.0 } },
+        { "point_id": "P04", "name": "Lab102_门前", "x": 26.5, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.4, "gimbal_yaw": -60.0 } },
+        { "point_id": "P06", "name": "东侧南盲区_B", "x": 35.0, "y": 12.2, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 3, "action": { "lift_height": 1.8, "gimbal_yaw": 120.0 } }
+      ]
+    },
+    {
+      "template_id": "corridor_ugv_patrol",
+      "name": "机器车：走廊 2 轮循环巡检",
+      "terminal_id": "ugv_01",
+      "task_type": "ROUTE_PATROL",
+      "loop_count": 2,
+      "waypoints": [
+        { "point_id": "P01", "name": "1F_电梯厅起点", "x": 5.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P05", "name": "东侧北盲区_A", "x": 35.0, "y": 2.8, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P06", "name": "东侧南盲区_B", "x": 35.0, "y": 12.2, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 1 }
+      ]
+    },
+    {
+      "template_id": "corridor_dog_avoid",
+      "name": "机器狗：走廊绕障巡检 + 窄间探查",
+      "terminal_id": "dog_01",
+      "task_type": "AVOIDANCE_PATROL",
+      "loop_count": 1,
+      "waypoints": [
+        { "point_id": "P02", "name": "Lab101_门前", "x": 14.0, "y": 5.2, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P04", "name": "Lab102_门前", "x": 26.5, "y": 5.2, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P07", "name": "狭窄设备间(仅狗)", "x": 21.0, "y": 12.6, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 3, "action": { "posture": "CROUCH" } }
+      ]
+    }
+  ]
+}

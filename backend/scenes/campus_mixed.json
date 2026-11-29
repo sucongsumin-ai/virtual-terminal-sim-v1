@@ -1,0 +1,149 @@
+{
+  "scene_id": "campus_mixed",
+  "name": "室外园区混合地形",
+  "description": "60m × 40m 硬化主干道环线、中心广场、绿化草坪与土路小径、建筑拐角与室外充电棚",
+  "width": 60.0,
+  "height": 40.0,
+  "grid_resolution": 0.5,
+  "floors": [
+    { "floor_id": "G", "floor_idx": 0, "name": "园区地面 (0.0m)", "elevation_z": 0.0 }
+  ],
+  "zones": [
+    {
+      "id": "campus_grass_base",
+      "floor_idx": 0,
+      "terrain": "GRASS_GRAVEL",
+      "x": 1.0, "y": 1.0, "w": 58.0, "h": 38.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "园区绿化草坪/土路（仅机器狗）"
+    },
+    {
+      "id": "road_north",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 3.0, "y": 3.0, "w": 54.0, "h": 5.5,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "北主干道"
+    },
+    {
+      "id": "road_south",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 3.0, "y": 31.5, "w": 54.0, "h": 5.5,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "南主干道"
+    },
+    {
+      "id": "road_west",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 3.0, "y": 3.0, "w": 5.5, "h": 34.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "西主干道"
+    },
+    {
+      "id": "road_east",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 51.5, "y": 3.0, "w": 5.5, "h": 34.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "东主干道"
+    },
+    {
+      "id": "central_plaza",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 22.0, "y": 14.0, "w": 16.0, "h": 12.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "中心硬化广场"
+    },
+    {
+      "id": "plaza_connector_north",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 27.5, "y": 8.0, "w": 5.0, "h": 6.5,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "北广场通道"
+    },
+    {
+      "id": "charging_shed_zone",
+      "floor_idx": 0,
+      "terrain": "CHARGING_ZONE",
+      "x": 4.0, "y": 17.5, "w": 3.5, "h": 5.0,
+      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
+      "label": "室外充电棚"
+    }
+  ],
+  "portals": [],
+  "structures": [
+    { "type": "building", "floor_idx": 0, "x": 11.0, "y": 10.5, "w": 8.0, "h": 7.0, "z": 0.0, "height_z": 6.5, "blocks": true, "label": "科研北楼" },
+    { "type": "building", "floor_idx": 0, "x": 41.0, "y": 21.5, "w": 8.0, "h": 7.5, "z": 0.0, "height_z": 5.5, "blocks": true, "label": "测试南楼" },
+    { "type": "curb", "floor_idx": 0, "x": 8.5, "y": 8.5, "w": 19.0, "h": 0.35, "z": 0.0, "height_z": 0.2, "blocks": false },
+    { "type": "curb", "floor_idx": 0, "x": 32.5, "y": 8.5, "w": 19.0, "h": 0.35, "z": 0.0, "height_z": 0.2, "blocks": false },
+    { "type": "curb", "floor_idx": 0, "x": 8.5, "y": 31.15, "w": 43.0, "h": 0.35, "z": 0.0, "height_z": 0.2, "blocks": false },
+    { "type": "charging_pile", "floor_idx": 0, "x": 2.0, "y": 18.8, "w": 1.1, "h": 2.4, "z": 0.0, "height_z": 2.4, "blocks": false, "label": "室外充电棚" }
+  ],
+  "spawns": {
+    "ugv_01": { "x": 6.0, "y": 6.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
+    "dog_01": { "x": 6.0, "y": 11.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+  },
+  "charging_points": [
+    { "id": "CHG_OUTDOOR", "name": "室外充电棚", "x": 5.5, "y": 20.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+  ],
+  "preset_obstacle": {
+    "id": "OBS_CAMPUS_ROAD",
+    "name": "北主干道施工围挡",
+    "x": 22.0,
+    "y": 5.0,
+    "w": 2.0,
+    "h": 2.6,
+    "z": 0.0,
+    "floor_idx": 0
+  },
+  "waypoints": [
+    { "point_id": "P01", "name": "西北路口", "x": 6.0, "y": 6.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P02", "name": "东北路口", "x": 54.0, "y": 6.0, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P03", "name": "东南路口", "x": 54.0, "y": 34.0, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P04", "name": "西南路口", "x": 6.0, "y": 34.0, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P05", "name": "中心硬化广场", "x": 30.0, "y": 20.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P06", "name": "东草坪盲区(仅狗)", "x": 45.0, "y": 14.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "GRASS_GRAVEL" },
+    { "point_id": "P07", "name": "南土路小径(仅狗)", "x": 16.0, "y": 25.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "GRASS_GRAVEL" },
+    { "point_id": "P08", "name": "建筑拐角暗区(仅狗)", "x": 39.5, "y": 29.0, "z": 0.0, "yaw": 45.0, "floor_idx": 0, "terrain": "GRASS_GRAVEL" }
+  ],
+  "templates": [
+    {
+      "template_id": "campus_ugv_loop",
+      "name": "机器车：园区硬化主干道 2 轮巡检",
+      "terminal_id": "ugv_01",
+      "task_type": "ROUTE_PATROL",
+      "loop_count": 2,
+      "waypoints": [
+        { "point_id": "P02", "name": "东北路口", "x": 54.0, "y": 6.0, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P03", "name": "东南路口", "x": 54.0, "y": 34.0, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P04", "name": "西南路口", "x": 6.0, "y": 34.0, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P01", "name": "西北路口", "x": 6.0, "y": 6.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 }
+      ]
+    },
+    {
+      "template_id": "campus_dog_shortcut",
+      "name": "机器狗：跨草坪抄近路直达盲区",
+      "terminal_id": "dog_01",
+      "task_type": "TERRAIN_REACH",
+      "loop_count": 1,
+      "waypoints": [
+        { "point_id": "P07", "name": "南土路小径(仅狗)", "x": 16.0, "y": 25.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 2 },
+        { "point_id": "P06", "name": "东草坪盲区(仅狗)", "x": 45.0, "y": 14.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 3, "action": { "posture": "STAND" } }
+      ]
+    },
+    {
+      "template_id": "campus_ugv_plaza",
+      "name": "机器车：中心广场升杆侦察",
+      "terminal_id": "ugv_01",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        { "point_id": "P05", "name": "中心硬化广场", "x": 30.0, "y": 20.0, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 5, "action": { "lift_height": 2.5, "gimbal_yaw": 135.0 } }
+      ]
+    }
+  ]
+}
