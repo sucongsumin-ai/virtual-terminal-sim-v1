@@ -14,6 +14,8 @@ Set-Location $Root
 
 $VenvSite = Join-Path $Root ".venv\Lib\site-packages"
 $DistIndex = Join-Path $Root "frontend\dist\index.html"
+$Python = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $Python)) { $Python = "python" }
 
 Write-Host "=== Virtual Terminal Simulation System (V1) ===" -ForegroundColor Cyan
 
@@ -31,10 +33,10 @@ if ($PlatformBroker) {
 }
 
 Write-Host "[1/3] Checking backend dependencies..." -ForegroundColor Yellow
-python -c "import fastapi, uvicorn, pydantic, paho.mqtt.client" 2>$null
+& $Python -c "import fastapi, uvicorn, pydantic, paho.mqtt.client" 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[1/3] Installing backend dependencies into .venv\Lib\site-packages ..." -ForegroundColor Yellow
-    python -m pip install --target $VenvSite -r backend\requirements.txt
+    & $Python -m pip install --target $VenvSite -r backend\requirements.txt
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -66,5 +68,5 @@ if ($CheckOnly) {
 
 Write-Host "[3/3] Starting FastAPI server at http://localhost:$Port ..." -ForegroundColor Green
 Write-Host "Press Ctrl+C to stop." -ForegroundColor DarkGray
-python -m uvicorn backend.main:app --host 0.0.0.0 --port $Port
+& $Python -m uvicorn backend.main:app --host 0.0.0.0 --port $Port
 exit $LASTEXITCODE
