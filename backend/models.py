@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -128,6 +128,18 @@ class TaskRequest(BaseModel):
 class CommandRequest(BaseModel):
     command: CommandType
     scene_id: Optional[str] = None
+
+
+class GimbalControlRequest(BaseModel):
+    yaw: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    pitch: Optional[float] = Field(default=None, ge=-35.0, le=60.0)
+    lift_height: Optional[float] = Field(default=None, ge=0.8, le=2.5)
+    demo_scan: bool = False
+    align_target_id: Optional[str] = None
+
+
+class AlignmentModeRequest(BaseModel):
+    alignment_mode: Literal["off", "ugv_pair_auto"]
 
 
 class DynamicObstacle(BaseModel):

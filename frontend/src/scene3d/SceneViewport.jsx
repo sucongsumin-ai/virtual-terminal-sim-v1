@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildObstacleMesh, buildSceneGroup, disposeGroup } from './sceneBuilder';
 import { createDogModel, createUgvModel } from './robotModels';
+import { TERMINALS } from '../terminals';
 
 const MAX_TRAIL_POINTS = 450;
 const MAX_PLAN_POINTS = 256;
@@ -60,7 +61,7 @@ function createPulseMarker(colorHex) {
   return { group, wave, waveMat };
 }
 
-function createCoopBeam() {
+function createCoopBeam(solidOnLock = false) {
   const positions = new Float32Array(6);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -70,6 +71,7 @@ function createCoopBeam() {
     gapSize: 0.18,
     transparent: true,
     opacity: 0.92,
+    depthTest: !solidOnLock,
   });
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
@@ -89,7 +91,7 @@ function createCoopBeam() {
   group.visible = false;
 
   let lastText = '';
-  const update = (p1, p2, distM, isWarn) => {
+  const update = (p1, p2, distM, mode = 'LOCKED') => {
     positions[0] = p1[0];
     positions[1] = p1[1];
     positions[2] = p1[2];
@@ -98,19 +100,27 @@ function createCoopBeam() {
     positions[5] = p2[2];
     geometry.attributes.position.needsUpdate = true;
     line.computeLineDistances();
-    material.color.setHex(isWarn ? 0xef4444 : 0x06b6d4);
+
+    const isWarn = mode === 'WARN';
+    const isAligning = mode === 'ALIGNING';
+    material.color.setHex(isWarn ? 0xef4444 : isAligning ? 0xf59e0b : 0x10b981);
+    material.gapSize = solidOnLock && mode === 'LOCKED' ? 0 : 0.18;
 
     sprite.position.set((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 + 0.34, (p1[2] + p2[2]) / 2);
     const label = `${distM.toFixed(1)} m${isWarn ? ' !' : ''}`;
-    const key = `${label}|${isWarn}`;
+    const key = `${label}|${mode}`;
     if (key !== lastText) {
       lastText = key;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = isWarn ? 'rgba(185, 28, 28, 0.9)' : 'rgba(14, 116, 144, 0.9)';
+      ctx.fillStyle = isWarn
+        ? 'rgba(185, 28, 28, 0.9)'
+        : isAligning
+        ? 'rgba(180, 83, 9, 0.9)'
+        : 'rgba(15, 118, 110, 0.9)';
       ctx.beginPath();
       ctx.roundRect(4, 4, 184, 46, 12);
       ctx.fill();
-      ctx.strokeStyle = isWarn ? '#fca5a5' : '#67e8f9';
+      ctx.strokeStyle = isWarn ? '#fca5a5' : isAligning ? '#fcd34d' : '#5eead4';
       ctx.lineWidth = 3;
       ctx.stroke();
       ctx.fillStyle = '#ffffff';
@@ -130,6 +140,7 @@ export default function SceneViewport({
   sceneData,
   telemetry,
   coopState,
+  alignment,
   obstacles,
   viewMode, // '3D' | '2D' | 'FPV'
   activeFloor, // floor_idx or 'ALL'
@@ -146,13 +157,18 @@ export default function SceneViewport({
   const firstPerson = viewMode === 'FPV';
 
   const [cutaway, setCutaway] = useState(true);
-  const [followTarget, setFollowTarget] = useState(null); // null | 'ugv_01' | 'dog_01'
+  const [followTarget, setFollowTarget] = useState(null);
+  useEffect(() => {
+    setFollowTarget((current) => (current ? selectedTerminal : null));
+  }, [selectedTerminal]);
 
   const containerRef = useRef(null);
   const telemetryRef = useRef(telemetry);
   telemetryRef.current = telemetry;
   const coopStateRef = useRef(coopState);
   coopStateRef.current = coopState;
+  const alignmentRef = useRef(alignment);
+  alignmentRef.current = alignment;
 
   const stateRef = useRef({
     sceneData,
@@ -213,7 +229,7 @@ export default function SceneViewport({
     const data = telemetryRef.current?.[tid];
     if (!t || !data) return;
     const target = new THREE.Vector3(data.pose.x, (data.pose.z || 0) + 0.55, data.pose.y);
-    const offset = tid === 'ugv_01' ? new THREE.Vector3(-4.2, 3.6, 4.8) : new THREE.Vector3(-3.6, 3.1, 4.2);
+    const offset = TERMINALS[tid].isUgv ? new THREE.Vector3(-4.2, 3.6, 4.8) : new THREE.Vector3(-3.6, 3.1, 4.2);
     flyTo(target.clone().add(offset), target);
     onSelectTerminal?.(tid);
   };
@@ -293,50 +309,43 @@ export default function SceneViewport({
     const draftGroup = new THREE.Group();
     scene.add(sceneHolder, obstacleGroup, pathGroup, draftGroup);
 
-    const ugv = createUgvModel();
-    const dog = createDogModel();
-    scene.add(ugv.root, dog.root);
+    // Update the dog first so the existing car-dog demo can aim at its current visual pose.
+    const robotDefs = ['dog_01', 'ugv_01', 'ugv_02'].map((id) => {
+      const { isUgv, color } = TERMINALS[id];
+      const model = isUgv ? createUgvModel(id, color) : createDogModel();
+      model.root.visible = false;
+      scene.add(model.root);
+      return { id, model, isUgv, color };
+    });
+    const models = Object.fromEntries(robotDefs.map(({ id, model }) => [id, model]));
+    const ugv = models.ugv_01;
 
-    // Pre-allocated fixed-capacity line buffers (zero per-tick Geometry/Material allocations)
-    const pathBuffers = {
-      ugv_01: {
+    // Allocate all route buffers once.
+    const pathBuffers = Object.fromEntries(robotDefs.map(({ id, color }) => [
+      id,
+      {
         trail: createLineBuffer(
           MAX_TRAIL_POINTS,
-          new THREE.LineBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.7 })
+          new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 })
         ),
         plan: createLineBuffer(
           MAX_PLAN_POINTS,
-          new THREE.LineDashedMaterial({ color: 0x1d4ed8, dashSize: 0.48, gapSize: 0.24 })
+          new THREE.LineDashedMaterial({ color, dashSize: 0.48, gapSize: 0.24 })
         ),
-        pulse: createPulseMarker(0x2563eb),
+        pulse: createPulseMarker(color),
         trailKey: '',
         trailPoints: [],
       },
-      dog_01: {
-        trail: createLineBuffer(
-          MAX_TRAIL_POINTS,
-          new THREE.LineBasicMaterial({ color: 0xea580c, transparent: true, opacity: 0.72 })
-        ),
-        plan: createLineBuffer(
-          MAX_PLAN_POINTS,
-          new THREE.LineDashedMaterial({ color: 0xc2410c, dashSize: 0.48, gapSize: 0.24 })
-        ),
-        pulse: createPulseMarker(0xea580c),
-        trailKey: '',
-        trailPoints: [],
-      },
-    };
+    ]));
     for (const pb of Object.values(pathBuffers)) {
       pathGroup.add(pb.trail.line, pb.plan.line, pb.pulse.group);
     }
     const coopBeam = createCoopBeam();
-    pathGroup.add(coopBeam.group);
+    const pairBeam = createCoopBeam(true);
+    pathGroup.add(coopBeam.group, pairBeam.group);
 
     // Smooth visual pose states for 60Hz interpolation
-    const visualStates = {
-      ugv_01: null,
-      dog_01: null,
-    };
+    const visualStates = {};
 
     // Cancel camera fly-to as soon as user starts interacting manually
     const onControlStart = () => {
@@ -429,8 +438,6 @@ export default function SceneViewport({
       pathGroup,
       draftGroup,
       floorGroups: {},
-      ugv,
-      dog,
       pathBuffers,
       visualStates,
       flyAnim: null,
@@ -449,6 +456,9 @@ export default function SceneViewport({
     let prevCameraKey = '';
     const tmpPos = new THREE.Vector3();
     const tmpQuat = new THREE.Quaternion();
+    const tmpBeamStart = new THREE.Vector3();
+    const tmpPairEnd = new THREE.Vector3();
+    const tmpDogTarget = new THREE.Vector3();
     const fpvForward = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
 
     const animate = (now) => {
@@ -459,16 +469,13 @@ export default function SceneViewport({
       const t = threeRef.current;
       const { viewMode: mode, selectedTerminal: selId, sceneData: sd, followTarget: followId } = stateRef.current;
       const rawTel = telemetryRef.current;
+      const cs = coopStateRef.current;
+      const pair = alignmentRef.current;
       const posAlpha = 1 - Math.exp(-dt * 14);
       const actAlpha = 1 - Math.exp(-dt * 12);
 
       // 1. 60Hz smooth interpolation for robots + fixed-buffer trail/plan updates
-      const robotDefs = [
-        { id: 'ugv_01', model: ugv },
-        { id: 'dog_01', model: dog },
-      ];
-
-      for (const { id, model } of robotDefs) {
+      for (const { id, model, isUgv } of robotDefs) {
         const data = rawTel?.[id];
         if (!data || (sd && data.scene_id !== sd.scene_id)) continue;
 
@@ -484,6 +491,7 @@ export default function SceneViewport({
             pose: { ...data.pose },
             lift_height: data.extra?.lift_height ?? 0.8,
             gimbal_yaw: data.extra?.gimbal_yaw ?? 0,
+            gimbal_pitch: data.extra?.gimbal_pitch ?? 0,
           };
           visualStates[id] = vs;
         } else {
@@ -493,9 +501,10 @@ export default function SceneViewport({
           vs.pose.roll += shortestAngleDeltaDeg(vs.pose.roll || 0, data.pose.roll || 0) * posAlpha;
           vs.pose.pitch += shortestAngleDeltaDeg(vs.pose.pitch || 0, data.pose.pitch || 0) * posAlpha;
           vs.pose.yaw += shortestAngleDeltaDeg(vs.pose.yaw || 0, data.pose.yaw || 0) * posAlpha;
-          if (id === 'ugv_01') {
+          if (isUgv) {
             vs.lift_height += ((data.extra?.lift_height ?? 0.8) - vs.lift_height) * actAlpha;
             vs.gimbal_yaw += shortestAngleDeltaDeg(vs.gimbal_yaw, data.extra?.gimbal_yaw ?? 0) * actAlpha;
+            vs.gimbal_pitch += ((data.extra?.gimbal_pitch ?? 0) - vs.gimbal_pitch) * actAlpha;
           }
         }
 
@@ -503,11 +512,23 @@ export default function SceneViewport({
           ...data,
           pose: vs.pose,
           extra:
-            id === 'ugv_01'
-              ? { ...data.extra, lift_height: vs.lift_height, gimbal_yaw: vs.gimbal_yaw }
+            isUgv
+              ? {
+                  ...data.extra,
+                  lift_height: vs.lift_height,
+                  gimbal_yaw: vs.gimbal_yaw,
+                  gimbal_pitch: vs.gimbal_pitch,
+                  pair_alignment_active: Boolean(pair),
+                }
               : data.extra,
         };
-        model.applyTelemetry(blended, dt);
+        if (id === 'ugv_01' && cs?.active && visualStates.dog_01) {
+          const dv = visualStates.dog_01;
+          tmpDogTarget.set(dv.pose.x, (dv.pose.z || 0) + 0.52, dv.pose.y);
+          model.applyTelemetry(blended, dt, tmpDogTarget, now);
+        } else {
+          model.applyTelemetry(blended, dt, null, now);
+        }
 
         // Update fixed-capacity trail, planned path & pulsing target marker
         const pb = pathBuffers[id];
@@ -559,22 +580,39 @@ export default function SceneViewport({
         }
       }
 
-      // 1.5 Update dynamic coop beam between UGV gimbal top and Dog body center
-      const cs = coopStateRef.current;
+      // 1.5 Update dynamic coop beam anchored exactly to phased-array panel front face center
       if (cs?.active && visualStates.ugv_01 && visualStates.dog_01 && mode !== 'FPV') {
         const uv = visualStates.ugv_01;
         const dv = visualStates.dog_01;
-        const p1 = [uv.pose.x, (uv.pose.z || 0) + (uv.lift_height ?? 0.8) + 0.175, uv.pose.y];
+        ugv.root.updateMatrixWorld(true);
+        ugv.beamAnchor.getWorldPosition(tmpBeamStart);
+        const p1 = [tmpBeamStart.x, tmpBeamStart.y, tmpBeamStart.z];
         const p2 = [dv.pose.x, (dv.pose.z || 0) + 0.52, dv.pose.y];
         const d3 = Math.hypot(dv.pose.x - uv.pose.x, dv.pose.y - uv.pose.y, (dv.pose.z || 0) - (uv.pose.z || 0));
-        coopBeam.update(p1, p2, d3, cs.link_status === 'WARN');
+        const ugvAlign = rawTel?.ugv_01?.extra?.align_state;
+        const beamMode = cs.link_status === 'WARN' ? 'WARN' : ugvAlign === 'ALIGNING' ? 'ALIGNING' : 'LOCKED';
+        coopBeam.update(p1, p2, d3, beamMode);
       } else {
         coopBeam.group.visible = false;
       }
+      const pairVisible = pair && mode !== 'FPV' && sd
+        && visualStates.ugv_01?.scene_id === sd.scene_id && visualStates.ugv_02?.scene_id === sd.scene_id;
+      if (pairVisible) {
+        ugv.beamAnchor.getWorldPosition(tmpBeamStart);
+        models.ugv_02.beamAnchor.getWorldPosition(tmpPairEnd);
+        const beamMode = pair.los_status === 'NLoS' ? 'WARN' : pair.is_aligned ? 'LOCKED' : 'ALIGNING';
+        pairBeam.update(tmpBeamStart.toArray(), tmpPairEnd.toArray(), pair.distance_3d_m, beamMode);
+      } else {
+        pairBeam.group.visible = false;
+      }
 
       // 2. Camera mode update (FPV / Smooth Fly-to / Soft Follow / Orbit)
+      for (const { id, model } of robotDefs) {
+        const data = rawTel?.[id];
+        model.root.visible = Boolean(data && (!sd || data.scene_id === sd.scene_id) && (mode !== 'FPV' || id !== selId));
+      }
       if (mode === 'FPV') {
-        const model = selId === 'dog_01' ? dog : ugv;
+        const model = models[selId] || ugv;
         model.cameraMount.getWorldPosition(tmpPos);
         model.cameraMount.getWorldQuaternion(tmpQuat).multiply(fpvForward);
         const cameraKey = `${sd?.scene_id}:${selId}`;
@@ -583,11 +621,8 @@ export default function SceneViewport({
         fpvCam.position.lerp(tmpPos, alpha);
         fpvCam.quaternion.slerp(tmpQuat, alpha);
         prevCameraKey = cameraKey;
-        ugv.root.visible = model !== ugv;
-        dog.root.visible = model !== dog;
       } else {
         prevCameraKey = '';
-        ugv.root.visible = dog.root.visible = true;
 
         // Smooth fly-to transition
         if (t.flyAnim && mode === '3D') {
@@ -642,16 +677,18 @@ export default function SceneViewport({
     };
   }, []);
 
-  // Rebuild static scene geometry cleanly on sceneData / 2D / cutaway change
+  // Rebuild static scene geometry cleanly on sceneData / 2D / cutaway / FPV change
+  // FPV always enforces real architectural wall height regardless of 3D cutaway toggle
+  const effectiveCutaway = firstPerson ? false : cutaway;
   useEffect(() => {
     const t = threeRef.current;
     if (!t || !sceneData) return;
 
     disposeGroup(t.sceneHolder);
-    const { root, floorGroups } = buildSceneGroup(sceneData, { is2D, cutaway });
+    const { root, floorGroups } = buildSceneGroup(sceneData, { is2D, cutaway: effectiveCutaway });
     t.sceneHolder.add(root);
     t.floorGroups = floorGroups;
-  }, [sceneData, is2D, cutaway]);
+  }, [sceneData, is2D, effectiveCutaway]);
 
   // Camera framing & smooth scene transition
   useEffect(() => {
@@ -717,9 +754,9 @@ export default function SceneViewport({
     const t = threeRef.current;
     if (!t) return;
     Object.entries(t.floorGroups).forEach(([fIdx, group]) => {
-      group.visible = activeFloor === 'ALL' ? true : Number(fIdx) === Number(activeFloor);
+      group.visible = activeFloor === 'ALL' || firstPerson ? true : Number(fIdx) === Number(activeFloor);
     });
-  }, [activeFloor, sceneData, viewMode, cutaway]);
+  }, [activeFloor, sceneData, viewMode, effectiveCutaway, firstPerson]);
 
   // Update dynamic obstacles
   useEffect(() => {
@@ -787,8 +824,9 @@ export default function SceneViewport({
         {viewMode === '3D' && (
           <div className="hud-card" style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
             <button onClick={handleFocusOverview}>全景</button>
-            <button onClick={() => handleFocusRobot('ugv_01')}>聚焦 UGV</button>
-            <button onClick={() => handleFocusRobot('dog_01')}>聚焦 DOG</button>
+            {Object.keys(TERMINALS).map((id) => (
+              <button key={id} onClick={() => handleFocusRobot(id)}>聚焦 {id}</button>
+            ))}
             <button className={followTarget ? 'active' : ''} onClick={handleToggleFollow}>
               {followTarget ? `跟随中: ${followTarget}` : '跟随: 关'}
             </button>
@@ -797,27 +835,23 @@ export default function SceneViewport({
               剖切矮墙(1.2m)
             </button>
             <button className={!cutaway ? 'active' : ''} onClick={() => setCutaway(false)}>
-              全高墙
+              真实墙高
             </button>
           </div>
         )}
 
         {firstPerson && (
           <div className="hud-card" style={{ display: 'flex', gap: 6 }}>
-            <button
-              aria-pressed={selectedTerminal === 'ugv_01'}
-              className={selectedTerminal === 'ugv_01' ? 'active' : ''}
-              onClick={() => onSelectTerminal?.('ugv_01')}
-            >
-              机器车视角
-            </button>
-            <button
-              aria-pressed={selectedTerminal === 'dog_01'}
-              className={selectedTerminal === 'dog_01' ? 'active' : ''}
-              onClick={() => onSelectTerminal?.('dog_01')}
-            >
-              机器狗视角
-            </button>
+            {Object.keys(TERMINALS).map((id) => (
+              <button
+                key={id}
+                aria-pressed={selectedTerminal === id}
+                className={selectedTerminal === id ? 'active' : ''}
+                onClick={() => onSelectTerminal?.(id)}
+              >
+                {id} 视角
+              </button>
+            ))}
           </div>
         )}
 

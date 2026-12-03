@@ -121,231 +121,463 @@ function createStatusTag(initialTitle) {
   return { sprite, update };
 }
 
-export function createUgvModel() {
+// Shared procedural texture for phased-array microstrip antenna front face
+let sharedArrayTex = null;
+function getPhasedArrayTexture() {
+  if (sharedArrayTex) return sharedArrayTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+
+  // Deep navy-teal substrate (solar/phased-array aesthetic)
+  ctx.fillStyle = '#0d2b45';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle metallic grid lines
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+  ctx.lineWidth = 2;
+  const cols = 8;
+  const rows = 6;
+  const cellW = 232 / cols;
+  const cellH = 232 / rows;
+
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const x = 12 + col * cellW;
+      const y = 12 + r * cellH;
+      ctx.fillStyle = '#14426b';
+      ctx.fillRect(x + 3, y + 3, cellW - 6, cellH - 6);
+      ctx.strokeRect(x + 3, y + 3, cellW - 6, cellH - 6);
+      // Inner microstrip patch element
+      ctx.fillStyle = '#1d5d8f';
+      ctx.fillRect(x + 7, y + 7, cellW - 14, cellH - 14);
+    }
+  }
+
+  // Outer perimeter frame accent
+  ctx.strokeStyle = '#67e8f9';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(6, 6, 244, 244);
+
+  // Center luminous alignment reticle
+  ctx.strokeStyle = 'rgba(103, 232, 249, 0.9)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(128, 128, 16, 0, Math.PI * 2);
+  ctx.moveTo(104, 128);
+  ctx.lineTo(152, 128);
+  ctx.moveTo(128, 104);
+  ctx.lineTo(128, 152);
+  ctx.stroke();
+
+  sharedArrayTex = new THREE.CanvasTexture(c);
+  sharedArrayTex.colorSpace = THREE.SRGBColorSpace;
+  sharedArrayTex.anisotropy = 4;
+  return sharedArrayTex;
+}
+
+function shortestAngleDiffDeg(a, b) {
+  return ((((b - a) % 360) + 540) % 360) - 180;
+}
+
+export function createUgvModel(terminalId, accentColor) {
   const root = new THREE.Group();
+  const accent = matStd(accentColor, 0.35, 0.25);
   root.rotation.order = 'YZX';
 
-  // Soft ground contact shadow ring
-  root.add(createContactShadow(0.92, 0.68, 0.34));
+  // Soft ground contact shadow matching 1:1 AgileX UMR footprint (0.82 x 0.70m)
+  root.add(createContactShadow(0.62, 0.48, 0.34));
 
-  const matSlate = matStd(0x263f5c, 0.38, 0.34);
-  const matBlue = matStd(0x1b75d0, 0.33, 0.28);
-  const matGraphite = matStd(0x1d2630, 0.62, 0.22);
-  const matMetal = matStd(0x9fb0c0, 0.34, 0.62);
-  const matDarkMetal = matStd(0x4b5c6e, 0.42, 0.55);
-  const matRubber = matStd(0x14191f, 0.9, 0.05);
-  const matSensor = matStd(0x0c131c, 0.16, 0.45);
-  const matHeadlight = matStd(0xa5f3fc, 0.2, 0.1, { emissive: 0x38bdf8, emissiveIntensity: 0.75 });
-  const matTaillight = matStd(0xf87171, 0.25, 0.1, { emissive: 0xdc2626, emissiveIntensity: 0.65 });
+  // AgileX UMR industrial palette: crisp white shell, charcoal bumpers/skirt, matte aluminum rack, amber LEDs
+  const matWhite = matStd(0xf2f5f8, 0.32, 0.14);
+  const matCharcoal = matStd(0x1e252e, 0.62, 0.24);
+  const matDarkFrame = matStd(0x2d3744, 0.5, 0.38);
+  const matAlum = matStd(0xc4cfd9, 0.3, 0.68);
+  const matAlumDark = matStd(0x7c8a99, 0.38, 0.58);
+  const matCarbon = matStd(0x222933, 0.46, 0.32);
+  const matRubber = matStd(0x151a20, 0.9, 0.05);
+  const matAmberLed = matStd(0xfbbf24, 0.22, 0.1, { emissive: 0xf59e0b, emissiveIntensity: 0.85 });
+  const matSensorDark = matStd(0x0b121a, 0.16, 0.48);
   const matStatusGreen = matStd(0x4ade80, 0.25, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.8 });
-
-  // 1. Low-CG graphite underbody tub
-  addMesh(root, new RoundedBoxGeometry(1.16, 0.17, 0.64, 2, 0.03), matGraphite, [0, 0.255, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.18, 0.04, 0.56, 1, 0.01), matDarkMetal, [0.6, 0.21, 0], [0, 0, 0.42]);
-
-  // 2. Chamfered main industrial body shell
-  const hullGeo = extrudeProfile(
-    [
-      [-0.62, -0.11],
-      [0.54, -0.11],
-      [0.65, -0.02],
-      [0.57, 0.12],
-      [-0.55, 0.12],
-      [-0.63, 0.04],
-    ],
-    0.72,
-    0.022
-  );
-  addMesh(root, hullGeo, matSlate, [0, 0.43, 0]);
-
-  const capGeo = extrudeProfile(
-    [
-      [-0.5, -0.04],
-      [0.48, -0.04],
-      [0.54, 0.045],
-      [-0.48, 0.045],
-    ],
-    0.66,
-    0.016
-  );
-  addMesh(root, capGeo, matBlue, [0.02, 0.55, 0]);
-
-  // Segmented top service hatches
-  addMesh(root, new RoundedBoxGeometry(0.3, 0.026, 0.5, 2, 0.01), matGraphite, [0.33, 0.598, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.42, 0.024, 0.54, 2, 0.01), matDarkMetal, [-0.14, 0.597, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.2, 0.03, 0.46, 2, 0.01), matGraphite, [-0.46, 0.598, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.03, 0.025, 0.3, 1, 0.008), matMetal, [-0.57, 0.58, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.025, 0.022, 0.12, 1, 0.006), matStatusGreen, [-0.57, 0.53, 0]);
-
-  // 3. Layered bumpers & front sensor visor
-  addMesh(root, new RoundedBoxGeometry(0.11, 0.11, 0.82, 2, 0.028), matGraphite, [0.64, 0.28, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.06, 0.045, 0.56, 2, 0.014), matRubber, [0.69, 0.275, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.09, 0.1, 0.78, 2, 0.024), matGraphite, [-0.63, 0.28, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.05, 0.04, 0.52, 2, 0.012), matRubber, [-0.67, 0.275, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.07, 0.085, 0.3, 2, 0.016), matSensor, [0.6, 0.425, 0]);
-  addMesh(root, new THREE.CylinderGeometry(0.026, 0.026, 0.03, 16), matDarkMetal, [0.635, 0.425, 0], [0, 0, Math.PI / 2]);
-
-  // 4. Wrap-around fenders & 4 spinning wheels
-  const wheelRadius = 0.195;
-  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.175, 24);
-  const innerRimGeo = new THREE.CylinderGeometry(0.124, 0.124, 0.182, 20);
-  const outerRimGeo = new THREE.CylinderGeometry(0.112, 0.112, 0.028, 20);
-  const hubGeo = new THREE.CylinderGeometry(0.046, 0.046, 0.04, 16);
-  const spokeGeo = new THREE.BoxGeometry(0.2, 0.024, 0.018);
-  const treadGeo = new RoundedBoxGeometry(0.036, 0.184, 0.026, 1, 0.008);
-  const armGeo = new RoundedBoxGeometry(0.1, 0.055, 0.18, 1, 0.012);
-
-  const fenderShape = new THREE.Shape();
-  fenderShape.absarc(0, 0, 0.268, 0.16 * Math.PI, 0.84 * Math.PI, false);
-  fenderShape.absarc(0, 0, 0.236, 0.84 * Math.PI, 0.16 * Math.PI, true);
-  fenderShape.closePath();
-  const fenderGeo = new THREE.ExtrudeGeometry(fenderShape, {
-    depth: 0.22,
-    bevelEnabled: true,
-    bevelThickness: 0.01,
-    bevelSize: 0.01,
-    bevelSegments: 2,
-    curveSegments: 16,
+  const matUsrpBlue = matStd(0x1d4e89, 0.38, 0.32);
+  const matArrayFront = new THREE.MeshStandardMaterial({
+    map: getPhasedArrayTexture(),
+    roughness: 0.26,
+    metalness: 0.38,
+    emissive: 0x0c4a6e,
+    emissiveIntensity: 0.28,
   });
-  fenderGeo.center();
 
-  const sideTrimGeo = new RoundedBoxGeometry(0.32, 0.036, 0.024, 1, 0.008);
-  const headlightGeo = new RoundedBoxGeometry(0.032, 0.052, 0.145, 1, 0.01);
-  const taillightGeo = new RoundedBoxGeometry(0.028, 0.044, 0.12, 1, 0.008);
-  const wheels = [];
-
+  // =========================================================================
+  // 1. 1:1 AgileX UMR Chassis (L=0.82m, W=0.52m, H=0.46m, ground clearance=0.10m)
+  // =========================================================================
+  // Lower charcoal belly & protective skirt (y: 0.10 -> 0.22)
+  addMesh(root, new RoundedBoxGeometry(0.76, 0.12, 0.44, 2, 0.02), matCharcoal, [0, 0.16, 0]);
   for (const side of [-1, 1]) {
-    addMesh(root, sideTrimGeo, matMetal, [0, 0.455, side * 0.372]);
-    addMesh(root, headlightGeo, matHeadlight, [0.595, 0.445, side * 0.245]);
-    addMesh(root, taillightGeo, matTaillight, [-0.625, 0.455, side * 0.24]);
+    addMesh(root, new THREE.BoxGeometry(0.25, 0.025, 0.008), accent, [0.05, 0.32, side * 0.252]);
+  }
+  // Main crisp white body shell (y: 0.21 -> 0.46, L=0.80, W=0.50)
+  const umrHullGeo = extrudeProfile(
+    [
+      [-0.39, -0.125],
+      [0.37, -0.125],
+      [0.41, -0.05],
+      [0.39, 0.125],
+      [-0.38, 0.125],
+      [-0.41, 0.05],
+    ],
+    0.5,
+    0.018
+  );
+  addMesh(root, umrHullGeo, matWhite, [0, 0.335, 0]);
 
-    for (const wx of [-0.41, 0.41]) {
-      addMesh(root, armGeo, matDarkMetal, [wx, 0.215, side * 0.34]);
-      addMesh(root, fenderGeo, matGraphite, [wx, 0.365, side * 0.415]);
+  // Front & rear charcoal wrap bumpers (total length = 0.82m)
+  addMesh(root, new RoundedBoxGeometry(0.06, 0.11, 0.52, 2, 0.018), matCharcoal, [0.39, 0.22, 0]);
+  addMesh(root, new RoundedBoxGeometry(0.06, 0.11, 0.52, 2, 0.018), matCharcoal, [-0.39, 0.22, 0]);
+  // Side charcoal rocker skirts
+  for (const s of [-1, 1]) {
+    addMesh(root, new RoundedBoxGeometry(0.46, 0.075, 0.03, 2, 0.01), matCharcoal, [0, 0.215, s * 0.255]);
+    // Amber LED strips front & rear
+    addMesh(root, new RoundedBoxGeometry(0.018, 0.028, 0.14, 1, 0.006), matAmberLed, [0.408, 0.365, s * 0.15]);
+    addMesh(root, new RoundedBoxGeometry(0.018, 0.026, 0.13, 1, 0.006), matAmberLed, [-0.408, 0.365, s * 0.15]);
+  }
 
-      const wheel = new THREE.Group();
-      wheel.position.set(wx, wheelRadius, side * 0.435);
-      root.add(wheel);
-      wheels.push(wheel);
+  // Front 3D LiDAR puck + sensor window (+X nose)
+  addMesh(root, new RoundedBoxGeometry(0.036, 0.068, 0.16, 2, 0.01), matCharcoal, [0.395, 0.31, 0]);
+  addMesh(root, new THREE.CylinderGeometry(0.038, 0.042, 0.065, 18), matSensorDark, [0.405, 0.355, 0]);
+  addMesh(root, new THREE.CylinderGeometry(0.039, 0.039, 0.014, 18), matAlum, [0.405, 0.392, 0]);
 
-      addMesh(wheel, tireGeo, matRubber, [0, 0, 0], [Math.PI / 2, 0, 0]);
-      addMesh(wheel, innerRimGeo, matDarkMetal, [0, 0, 0], [Math.PI / 2, 0, 0]);
-      addMesh(wheel, outerRimGeo, matMetal, [0, 0, side * 0.084], [Math.PI / 2, 0, 0]);
-      addMesh(wheel, hubGeo, matGraphite, [0, 0, side * 0.095], [Math.PI / 2, 0, 0]);
+  // =========================================================================
+  // 2. 4WD4S Independent Steering Wheels (D=0.25m -> R=0.125m, W=0.09m, exact y=0)
+  // =========================================================================
+  const wheelRadius = 0.125;
+  const wheelWidth = 0.09;
+  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 24);
+  const rimGeo = new THREE.CylinderGeometry(0.078, 0.078, wheelWidth + 0.005, 20);
+  const hubGeo = new THREE.CylinderGeometry(0.034, 0.034, wheelWidth + 0.014, 16);
+  const spokeGeo = new THREE.BoxGeometry(0.13, 0.016, 0.012);
+  const treadGeo = new RoundedBoxGeometry(0.022, wheelWidth + 0.006, 0.016, 1, 0.005);
+  const knuckleGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.09, 14);
+  const archGeo = new RoundedBoxGeometry(0.28, 0.024, 0.11, 2, 0.008);
 
+  const wheelUnits = [];
+  for (const side of [-1, 1]) {
+    for (const end of [-1, 1]) {
+      const wx = end * 0.285;
+      const wz = side * 0.245;
+
+      // Upper wheel arch flare on body
+      addMesh(root, archGeo, matCharcoal, [wx, 0.295, wz]);
+
+      // Steering pivot group (rotates around Y for 4WS)
+      const steerGroup = new THREE.Group();
+      steerGroup.position.set(wx, wheelRadius, wz);
+      root.add(steerGroup);
+
+      // Steering knuckle vertical post
+      addMesh(steerGroup, knuckleGeo, matAlumDark, [0, 0.095, -side * 0.045]);
+
+      // Rolling spin group (rotates around Z with linear velocity)
+      const spinGroup = new THREE.Group();
+      steerGroup.add(spinGroup);
+
+      addMesh(spinGroup, tireGeo, matRubber, [0, 0, 0], [Math.PI / 2, 0, 0]);
+      addMesh(spinGroup, rimGeo, matAlum, [0, 0, 0], [Math.PI / 2, 0, 0]);
+      addMesh(spinGroup, hubGeo, matCharcoal, [0, 0, 0], [Math.PI / 2, 0, 0]);
       for (let s = 0; s < 3; s++) {
-        addMesh(wheel, spokeGeo, matGraphite, [0, 0, side * 0.095], [0, 0, (s * Math.PI) / 3], false);
+        addMesh(spinGroup, spokeGeo, matCharcoal, [0, 0, side * (wheelWidth * 0.5 + 0.004)], [0, 0, (s * Math.PI) / 3], false);
       }
       for (let i = 0; i < 12; i++) {
         const ang = (i * Math.PI) / 6;
         const lug = new THREE.Mesh(treadGeo, matRubber);
-        lug.position.set(Math.cos(ang) * (wheelRadius - 0.005), Math.sin(ang) * (wheelRadius - 0.005), 0);
+        lug.position.set(Math.cos(ang) * (wheelRadius - 0.003), Math.sin(ang) * (wheelRadius - 0.003), 0);
         lug.rotation.set(Math.PI / 2, 0, ang, 'ZXY');
         lug.castShadow = true;
-        wheel.add(lug);
+        spinGroup.add(lug);
       }
+
+      wheelUnits.push({ steerGroup, spinGroup, end, side });
     }
   }
 
-  // 5. Telescopic 3-stage mast
-  const mastX = -0.14;
-  addMesh(root, new RoundedBoxGeometry(0.3, 0.048, 0.3, 2, 0.016), matMetal, [mastX, 0.625, 0]);
-  const boltGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.02, 8);
-  for (const bx of [-0.11, 0.11]) {
-    for (const bz of [-0.11, 0.11]) {
-      addMesh(root, boltGeo, matGraphite, [mastX + bx, 0.652, bz], [0, 0, 0], false);
+  // =========================================================================
+  // 3. Expanded Aluminum Extrusion Top Deck (0.70m x 0.70m, overhanging 0.09m/side)
+  // =========================================================================
+  // 4 vertical aluminum riser posts from chassis top (y=0.46) to deck underside (y=0.52)
+  const riserGeo = new THREE.BoxGeometry(0.036, 0.065, 0.036);
+  for (const rx of [-0.26, 0.26]) {
+    for (const rz of [-0.19, 0.19]) {
+      addMesh(root, riserGeo, matAlumDark, [rx, 0.49, rz]);
     }
   }
-  addMesh(root, new THREE.CylinderGeometry(0.084, 0.092, 0.17, 20), matGraphite, [mastX, 0.725, 0]);
-  addMesh(root, new THREE.CylinderGeometry(0.095, 0.095, 0.032, 20), matDarkMetal, [mastX, 0.805, 0]);
-
-  const midTube = addMesh(root, new THREE.CylinderGeometry(0.062, 0.064, 1.0, 20), matDarkMetal, [mastX, 0.76, 0]);
-  const midCollar = addMesh(root, new THREE.CylinderGeometry(0.075, 0.075, 0.036, 20), matGraphite, [mastX, 0.8, 0]);
-  const innerRod = addMesh(root, new THREE.CylinderGeometry(0.042, 0.042, 1.0, 18), matMetal, [mastX, 0.78, 0]);
-
-  // 6. Industrial PTZ Gimbal
-  const gimbalGroup = new THREE.Group();
-  gimbalGroup.position.set(mastX, 0.8, 0);
-  root.add(gimbalGroup);
-
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.078, 0.068, 0.046, 20), matGraphite, [0, 0.023, 0]);
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.082, 0.082, 0.012, 20), matMetal, [0, 0.046, 0]);
-  addMesh(gimbalGroup, new RoundedBoxGeometry(0.16, 0.042, 0.29, 2, 0.014), matGraphite, [-0.01, 0.068, 0]);
-
-  const armSideGeo = new RoundedBoxGeometry(0.11, 0.145, 0.036, 2, 0.012);
-  const pivotCapGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.022, 16);
+  // Support crossbars under the 0.70m x 0.70m deck
+  for (const rx of [-0.26, 0.26]) {
+    addMesh(root, new THREE.BoxGeometry(0.032, 0.026, 0.66), matAlumDark, [rx, 0.512, 0]);
+  }
+  // Main aluminum extrusion deck plate (0.70m x 0.70m, y: 0.524 -> 0.548)
+  addMesh(root, new RoundedBoxGeometry(0.7, 0.024, 0.7, 2, 0.006), matAlum, [0, 0.536, 0]);
+  // Perimeter extrusion rail trim
+  const railXGeo = new THREE.BoxGeometry(0.704, 0.03, 0.022);
+  const railZGeo = new THREE.BoxGeometry(0.022, 0.03, 0.704);
   for (const s of [-1, 1]) {
-    addMesh(gimbalGroup, armSideGeo, matGraphite, [-0.01, 0.145, s * 0.132]);
-    addMesh(gimbalGroup, pivotCapGeo, matMetal, [-0.01, 0.175, s * 0.154], [Math.PI / 2, 0, 0]);
+    addMesh(root, railXGeo, matAlumDark, [0, 0.538, s * 0.342]);
+    addMesh(root, railZGeo, matAlumDark, [s * 0.342, 0.538, 0]);
   }
 
-  addMesh(gimbalGroup, new RoundedBoxGeometry(0.22, 0.155, 0.21, 2, 0.032), matBlue, [0.02, 0.175, 0]);
-  addMesh(gimbalGroup, new RoundedBoxGeometry(0.15, 0.03, 0.17, 1, 0.01), matSlate, [0, 0.258, 0]);
-  addMesh(gimbalGroup, new RoundedBoxGeometry(0.034, 0.118, 0.175, 2, 0.014), matSensor, [0.125, 0.175, 0]);
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.048, 0.052, 0.038, 20), matDarkMetal, [0.148, 0.175, -0.028], [0, 0, -Math.PI / 2]);
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.042, 0.042, 0.014, 20), matMetal, [0.168, 0.175, -0.028], [0, 0, -Math.PI / 2]);
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.032, 0.032, 0.012, 20), matHeadlight, [0.172, 0.175, -0.028], [0, 0, -Math.PI / 2]);
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.024, 0.024, 0.026, 16), matMetal, [0.145, 0.182, 0.048], [0, 0, -Math.PI / 2]);
-  addMesh(gimbalGroup, new THREE.CylinderGeometry(0.016, 0.016, 0.012, 14), matSensor, [0.158, 0.182, 0.048], [0, 0, -Math.PI / 2]);
-  addMesh(gimbalGroup, new THREE.SphereGeometry(0.01, 10, 10), matStatusGreen, [0.142, 0.135, 0.055], [0, 0, 0], false);
+  // Deck payloads: low-profile rear/side layout leaving front & center completely unobstructed
+  // Industrial PC (rear-left, low finned aluminum heatsink top, max y <= 0.605m)
+  addMesh(root, new RoundedBoxGeometry(0.19, 0.052, 0.16, 2, 0.008), matDarkFrame, [-0.21, 0.574, -0.2]);
+  for (let i = -2; i <= 2; i++) {
+    addMesh(root, new THREE.BoxGeometry(0.17, 0.008, 0.012), matAlum, [-0.21, 0.604, -0.2 + i * 0.026], [0, 0, 0], false);
+  }
+  // USRP RF Box (rear-right, blue chassis + dual SMA ports + green LED, max y <= 0.602m)
+  addMesh(root, new RoundedBoxGeometry(0.18, 0.048, 0.15, 2, 0.008), matUsrpBlue, [-0.21, 0.572, 0.2]);
+  addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [-0.115, 0.574, 0.165], [0, 0, Math.PI / 2], false);
+  addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [-0.115, 0.574, 0.23], [0, 0, Math.PI / 2], false);
+  addMesh(root, new THREE.SphereGeometry(0.007, 8, 8), matStatusGreen, [-0.118, 0.588, 0.2], [0, 0, 0], false);
+  // Low-profile Battery Pack (rear center, max y <= 0.608m)
+  addMesh(root, new RoundedBoxGeometry(0.14, 0.058, 0.22, 2, 0.012), matCharcoal, [-0.25, 0.577, 0]);
+  addMesh(root, new RoundedBoxGeometry(0.014, 0.014, 0.1, 1, 0.004), matStatusGreen, [-0.322, 0.585, 0], [0, 0, 0], false);
 
-  // Onboard FPV camera mount
+  // Onboard FPV camera mount (clear forward view from front edge of top deck)
   const cameraMount = new THREE.Object3D();
-  cameraMount.position.set(0.24, 0.18, 0);
-  gimbalGroup.add(cameraMount);
+  cameraMount.position.set(0.36, 0.64, 0);
+  root.add(cameraMount);
 
-  const fovCone = new THREE.Mesh(
-    new THREE.ConeGeometry(0.24, 0.72, 20, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.1,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
-  );
-  fovCone.rotation.z = Math.PI / 2;
-  fovCone.position.set(0.535, 0.175, -0.028);
-  gimbalGroup.add(fovCone);
+  // =========================================================================
+  // 4. Clean 4-Level Mechanical Hierarchy (Zero Front Obstruction):
+  //    Level 1: Multi-stage Carbon Telescopic Mast (strictly below turntable)
+  //    Level 2: Circular Azimuth Turntable (360° Yaw rotary base w/ degree ring)
+  //    Level 3: U-Shaped Dual-Axis Pitch Yoke (fixed on turntable)
+  //    Level 4: Rectangular Phased-Array Panel (0.46 x 0.36 x 0.035m) + Beam Cone
+  // =========================================================================
+  const mastX = -0.04;
+  const turntableOffsetBelowCenter = 0.255; // Panel center sits 0.255m above turntable base
 
-  const tag = createStatusTag('ugv_01');
+  // Level 1: Base flange & fixed outer carbon barrel (y: 0.548 -> 0.625)
+  addMesh(root, new THREE.CylinderGeometry(0.095, 0.105, 0.022, 24), matAlumDark, [mastX, 0.559, 0]);
+  addMesh(root, new THREE.CylinderGeometry(0.056, 0.06, 0.078, 20), matCarbon, [mastX, 0.604, 0]);
+  addMesh(root, new THREE.CylinderGeometry(0.064, 0.064, 0.02, 20), matAlumDark, [mastX, 0.64, 0]);
+
+  // Nested telescoping sections (strictly terminate beneath turntable base)
+  const stage2Tube = addMesh(root, new THREE.CylinderGeometry(0.045, 0.047, 1.0, 18), matCarbon, [mastX, 0.62, 0]);
+  const stage2Collar = addMesh(root, new THREE.CylinderGeometry(0.053, 0.053, 0.022, 18), matAlumDark, [mastX, 0.64, 0]);
+  const stage3Tube = addMesh(root, new THREE.CylinderGeometry(0.035, 0.037, 1.0, 18), matDarkFrame, [mastX, 0.62, 0]);
+  const stage3Collar = addMesh(root, new THREE.CylinderGeometry(0.043, 0.043, 0.02, 18), matAlum, [mastX, 0.64, 0]);
+  const stage4Rod = addMesh(root, new THREE.CylinderGeometry(0.027, 0.027, 1.0, 16), matAlum, [mastX, 0.62, 0]);
+
+  // Level 2: Circular Azimuth Turntable (rotates 360° around Y with gimbal_yaw)
+  const yawTurntable = new THREE.Group();
+  yawTurntable.position.set(mastX, 0.88 - turntableOffsetBelowCenter, 0);
+  root.add(yawTurntable);
+
+  // Turntable circular motor housing + silver degree ring + 4 cardinal tick pins
+  addMesh(yawTurntable, new THREE.CylinderGeometry(0.096, 0.104, 0.048, 28), matCharcoal, [0, 0.024, 0]);
+  addMesh(yawTurntable, new THREE.CylinderGeometry(0.106, 0.106, 0.014, 28), matAlum, [0, 0.052, 0]);
+  const tickPinGeo = new THREE.BoxGeometry(0.024, 0.014, 0.012);
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    addMesh(yawTurntable, tickPinGeo, i === 0 ? matAmberLed : matCharcoal, [Math.cos(a) * 0.096, 0.06, Math.sin(a) * 0.096], [0, -a, 0], false);
+  }
+
+  // Level 3: U-Shaped Dual-Axis Pitch Yoke (fixed on top of azimuth turntable)
+  addMesh(yawTurntable, new RoundedBoxGeometry(0.088, 0.034, 0.54, 2, 0.01), matCharcoal, [0, 0.076, 0]);
+  const yokeArmGeo = new RoundedBoxGeometry(0.076, 0.215, 0.032, 2, 0.01);
+  const pitchMotorGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.046, 18);
+  const pitchAxleCapGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.054, 16);
+  for (const s of [-1, 1]) {
+    addMesh(yawTurntable, yokeArmGeo, matCharcoal, [0, 0.17, s * 0.258]);
+    addMesh(yawTurntable, pitchMotorGeo, matDarkFrame, [0, turntableOffsetBelowCenter, s * 0.272], [Math.PI / 2, 0, 0]);
+    addMesh(yawTurntable, pitchAxleCapGeo, matAlum, [0, turntableOffsetBelowCenter, s * 0.275], [Math.PI / 2, 0, 0]);
+  }
+
+  // Level 4: Pitch Group (sits at y = turntableOffsetBelowCenter -> world y == lift_height)
+  const pitchGroup = new THREE.Group();
+  pitchGroup.position.set(0, turntableOffsetBelowCenter, 0);
+  yawTurntable.add(pitchGroup);
+
+  // Rectangular Phased-Array Panel: Width=0.46m (along Z), Height=0.36m (along Y), Thickness=0.035m (along X)
+  const panelW = 0.46;
+  const panelH = 0.36;
+  const panelT = 0.035;
+  addMesh(pitchGroup, new RoundedBoxGeometry(panelT, panelH, panelW, 2, 0.008), matAlum, [0, 0, 0]);
+  const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(panelW - 0.024, panelH - 0.024), matArrayFront);
+  frontFace.rotation.y = Math.PI / 2;
+  frontFace.position.set(panelT / 2 + 0.002, 0, 0);
+  pitchGroup.add(frontFace);
+  addMesh(pitchGroup, new THREE.SphereGeometry(0.012, 10, 10), matAmberLed, [panelT / 2 + 0.005, 0, 0], [0, 0, 0], false);
+
+  // Back structural face (-X): light silver-gray aluminum plate + reinforcing ribs + RF feed box
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.006, panelH - 0.024, panelW - 0.024), matAlum, [-panelT / 2 - 0.002, 0, 0]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, 0.022, panelW - 0.03), matAlumDark, [-panelT / 2 - 0.008, 0.09, 0]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, 0.022, panelW - 0.03), matAlumDark, [-panelT / 2 - 0.008, -0.09, 0]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, panelH - 0.03, 0.022), matAlumDark, [-panelT / 2 - 0.008, 0, 0.11]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, panelH - 0.03, 0.022), matAlumDark, [-panelT / 2 - 0.008, 0, -0.11]);
+  addMesh(pitchGroup, new RoundedBoxGeometry(0.028, 0.11, 0.13, 2, 0.006), matDarkFrame, [-panelT / 2 - 0.016, 0, 0]);
+
+  // Exact beam anchor at the center of the front radiating face
+  const beamAnchor = new THREE.Object3D();
+  beamAnchor.position.copy(frontFace.position);
+  pitchGroup.add(beamAnchor);
+
+  // Directional RF Beam Cone + Center Boresight Axis (for Scan -> Align -> Lock feedback)
+  const beamConeLen = 1.85;
+  const beamConeMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.22,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const beamCone = new THREE.Mesh(new THREE.ConeGeometry(0.46, beamConeLen, 24, 1, true), beamConeMat);
+  beamCone.rotation.z = Math.PI / 2;
+  beamCone.position.set(beamConeLen / 2, 0, 0);
+  beamAnchor.add(beamCone);
+
+  const boresightMat = new THREE.LineBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const boresightGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(beamConeLen + 0.6, 0, 0),
+  ]);
+  const boresightLine = new THREE.Line(boresightGeo, boresightMat);
+  beamAnchor.add(boresightLine);
+  beamCone.visible = false;
+  boresightLine.visible = false;
+
+  const tag = createStatusTag(terminalId);
   root.add(tag.sprite);
 
-  let wheelAngle = 0;
+  let wheelSpin = 0;
+  let prevYawDeg = null;
+  let smoothSteerFront = 0;
+  let smoothSteerRear = 0;
+  let smoothPanelPitch = 0.0;
+  const tmpPanelWorld = new THREE.Vector3();
 
-  const applyTelemetry = (t, dt = 0) => {
+  const applyTelemetry = (t, dt = 0, trackTargetWorld = null, nowMs = 0) => {
     applyPose(root, t.pose);
-    const liftH = THREE.MathUtils.clamp(t.extra?.lift_height ?? 0.8, 0.8, 2.5);
-    const ext = Math.max(0.02, liftH - 0.8);
 
-    const midTop = 0.8 + ext * 0.52;
-    const midLen = Math.max(0.08, midTop - 0.68);
-    midTube.scale.y = midLen;
-    midTube.position.y = 0.68 + midLen / 2;
-    midCollar.position.y = midTop;
+    // Ensure turntable base always clears the top deck cleanly (min panel center 0.88m visually when at 0.80m)
+    const rawLift = THREE.MathUtils.clamp(t.extra?.lift_height ?? 0.8, 0.8, 2.5);
+    const panelCenterY = Math.max(0.89, rawLift);
+    const turntableY = panelCenterY - turntableOffsetBelowCenter;
+    const ext = Math.max(0.0, turntableY - 0.635);
 
-    const rodBase = Math.max(0.7, midTop - 0.14);
-    const rodLen = Math.max(0.06, liftH - rodBase + 0.02);
-    innerRod.scale.y = rodLen;
-    innerRod.position.y = rodBase + rodLen / 2;
+    // 4-stage nested telescopic carbon mast (strictly below turntableY)
+    const s2Top = 0.635 + ext * 0.34;
+    const s2Len = Math.max(0.04, s2Top - 0.57);
+    stage2Tube.scale.y = s2Len;
+    stage2Tube.position.y = 0.57 + s2Len / 2;
+    stage2Collar.position.y = s2Top;
+    stage2Tube.visible = ext > 0.02;
+    stage2Collar.visible = ext > 0.02;
 
-    gimbalGroup.position.y = liftH;
-    gimbalGroup.rotation.y = -THREE.MathUtils.degToRad(t.extra?.gimbal_yaw ?? 0);
+    const s3Top = 0.635 + ext * 0.68;
+    const s3Base = Math.max(0.58, s2Top - 0.08);
+    const s3Len = Math.max(0.04, s3Top - s3Base);
+    stage3Tube.scale.y = s3Len;
+    stage3Tube.position.y = s3Base + s3Len / 2;
+    stage3Collar.position.y = s3Top;
+    stage3Tube.visible = ext > 0.04;
+    stage3Collar.visible = ext > 0.04;
 
-    // Spin wheels proportionally to linear speed
+    const s4Top = turntableY;
+    const s4Base = Math.max(0.59, s3Top - 0.08);
+    const s4Len = Math.max(0.03, s4Top - s4Base);
+    stage4Rod.scale.y = s4Len;
+    stage4Rod.position.y = s4Base + s4Len / 2;
+
+    // Level 2 & 4: Turntable Yaw + Panel Pitch (prefer backend rate-limited gimbal_pitch, fallback to 3D target)
+    yawTurntable.position.y = turntableY;
+    yawTurntable.rotation.y = -THREE.MathUtils.degToRad(t.extra?.gimbal_yaw ?? 0);
+
+    if (typeof t.extra?.gimbal_pitch === 'number') {
+      const targetPitchRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(t.extra.gimbal_pitch, -35, 60));
+      const pAlpha = dt > 0 ? 1 - Math.exp(-dt * 14) : 1;
+      smoothPanelPitch += (targetPitchRad - smoothPanelPitch) * pAlpha;
+    } else if (trackTargetWorld) {
+      root.updateMatrixWorld(true);
+      pitchGroup.getWorldPosition(tmpPanelWorld);
+      const dx = trackTargetWorld.x - tmpPanelWorld.x;
+      const dy = trackTargetWorld.y - tmpPanelWorld.y;
+      const dz = trackTargetWorld.z - tmpPanelWorld.z;
+      const horiz = Math.max(0.35, Math.hypot(dx, dz));
+      const targetPitchRad = THREE.MathUtils.clamp(Math.atan2(dy, horiz), -0.6, 0.95);
+      const pAlpha = dt > 0 ? 1 - Math.exp(-dt * 9) : 1;
+      smoothPanelPitch += (targetPitchRad - smoothPanelPitch) * pAlpha;
+    } else {
+      const pAlpha = dt > 0 ? 1 - Math.exp(-dt * 9) : 1;
+      smoothPanelPitch += (0 - smoothPanelPitch) * pAlpha;
+    }
+    pitchGroup.rotation.z = smoothPanelPitch;
+
+    // Scan -> Align -> Lock visual beam feedback
+    const alignState = t.extra?.pair_alignment_active
+      ? 'IDLE'
+      : (t.extra?.align_state || (trackTargetWorld ? 'LOCKED' : 'IDLE'));
+    if (alignState === 'ALIGNING') {
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.012);
+      beamCone.visible = true;
+      boresightLine.visible = true;
+      beamConeMat.color.setHex(0xf59e0b);
+      beamConeMat.opacity = 0.14 + pulse * 0.18;
+      boresightMat.color.setHex(0xf59e0b);
+      boresightMat.opacity = 0.65 + pulse * 0.35;
+    } else if (alignState === 'LOCKED') {
+      beamCone.visible = true;
+      boresightLine.visible = true;
+      beamConeMat.color.setHex(0x10b981);
+      beamConeMat.opacity = 0.24;
+      boresightMat.color.setHex(0x06b6d4);
+      boresightMat.opacity = 0.92;
+    } else {
+      beamCone.visible = false;
+      boresightLine.visible = false;
+    }
+
+    // 4WD4S Wheel Rolling & Independent Steering Animation
     const speed = t.speed_mps || 0;
-    if (dt > 0 && Math.abs(speed) > 0.01) {
-      wheelAngle -= (speed * dt) / wheelRadius;
-      for (const w of wheels) {
-        w.rotation.z = wheelAngle;
+    const curYaw = t.pose.yaw || 0;
+    let yawRateRad = 0;
+    if (dt > 0.001 && prevYawDeg !== null) {
+      const dyaw = shortestAngleDiffDeg(prevYawDeg, curYaw);
+      yawRateRad = THREE.MathUtils.degToRad(dyaw) / dt;
+    }
+    prevYawDeg = curYaw;
+
+    const steerAlpha = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
+    if (Math.abs(yawRateRad) > 0.12 && Math.abs(speed) < 0.22) {
+      const toe = 0.56;
+      for (const u of wheelUnits) {
+        const target = -u.end * u.side * toe;
+        u.steerGroup.rotation.y += (target - u.steerGroup.rotation.y) * steerAlpha;
+      }
+    } else {
+      const turnSteer = Math.abs(speed) > 0.05 ? THREE.MathUtils.clamp(yawRateRad * 0.42, -0.45, 0.45) : 0;
+      smoothSteerFront += (turnSteer - smoothSteerFront) * steerAlpha;
+      smoothSteerRear += (-turnSteer - smoothSteerRear) * steerAlpha;
+      for (const u of wheelUnits) {
+        const target = u.end > 0 ? smoothSteerFront : smoothSteerRear;
+        u.steerGroup.rotation.y += (target - u.steerGroup.rotation.y) * steerAlpha;
       }
     }
 
-    tag.sprite.position.set(0, liftH + 0.62, 0);
-    tag.update(t.terminal_id, t.task_state, t.battery_pct, '#1b75d0');
+    if (dt > 0 && Math.abs(speed) > 0.008) {
+      wheelSpin -= (speed * dt) / wheelRadius;
+      for (const u of wheelUnits) {
+        u.spinGroup.rotation.z = wheelSpin;
+      }
+    }
+
+    tag.sprite.position.set(0, panelCenterY + 0.56, 0);
+    tag.update(t.terminal_id, t.task_state, t.battery_pct, accentColor);
   };
 
-  return { root, cameraMount, applyTelemetry };
+  return { root, cameraMount, beamAnchor, applyTelemetry };
 }
 
 export function createDogModel() {

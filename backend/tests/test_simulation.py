@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+from itertools import combinations
+from math import dist, hypot, isclose
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -8,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.adapter.platform_adapter import StandardPlatformAdapter
+from backend.engine.antenna_alignment import antenna_geometry, blocked
 from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.simulator import SimulationEngine
 from backend.models import (
@@ -16,10 +19,12 @@ from backend.models import (
     CoopCommandRequest,
     CoopTaskRequest,
     CoopType,
+    DynamicObstacle,
     ObstacleFaultRequest,
     TaskRequest,
     TaskState,
     TaskType,
+    TerrainType,
     WaypointAction,
     WaypointInput,
 )
@@ -39,8 +44,84 @@ def test_four_scenes_and_switching() -> None:
     for sid in ids:
         res = engine.switch_scene(sid)
         assert res["scene_id"] == sid
-        assert engine.terminals["ugv_01"].state == TaskState.IDLE
-        assert engine.terminals["dog_01"].state == TaskState.IDLE
+        assert set(engine.terminals) == {"ugv_01", "ugv_02", "dog_01"}
+        assert all(term.state == TaskState.IDLE for term in engine.terminals.values())
+        second = engine.terminals["ugv_02"]
+        spawn = engine.current_scene.spawns["ugv_02"]
+        assert (second.pose.x, second.pose.y, second.pose.z) == (spawn["x"], spawn["y"], spawn["z"])
+        for dx in (-0.55, 0, 0.55):
+            for dy in (-0.45, 0, 0.45):
+                assert engine.current_scene.get_terrain(second.floor_idx, second.pose.x + dx, second.pose.y + dy) == TerrainType.FLAT_ROAD
+        for first, other in combinations(engine.terminals.values(), 2):
+            assert hypot(first.pose.x - other.pose.x, first.pose.y - other.pose.y) >= 2
+        for term in engine.terminals.values():
+            term.start_return_charge(engine.current_scene, [])
+        for first, other in combinations(engine.terminals.values(), 2):
+            assert hypot(first.path[-1][0] - other.path[-1][0], first.path[-1][1] - other.path[-1][1]) >= 0.85
+
+
+def test_pair_antenna_alignment() -> None:
+    engine = SimulationEngine()
+    engine.switch_scene("corridor_lab")
+    first, second = (engine.terminals[tid] for tid in ("ugv_01", "ugv_02"))
+    first.pose.yaw = 179
+    first.gimbal_yaw = 179
+    second.pose.yaw = -45
+    first.set_gimbal_target(32, 12)
+    engine.set_alignment_mode("ugv_pair_auto")
+    engine.step(0.05)
+    assert -180 <= first.gimbal_yaw < -177  # Cross the wrap by a few degrees.
+    first.pose.roll, first.pose.pitch = 6, -4
+    second.pose.roll, second.pose.pitch = -3, 8
+    second.target_lift_height = 1.9
+    run_steps(engine, 4)
+    metrics = engine.pair_alignment
+    assert metrics["is_aligned"] and metrics["los_status"] == "LoS"
+    assert max(metrics["ugv_01_angle_error_deg"], metrics["ugv_02_angle_error_deg"]) < 0.1
+    assert first.gimbal_pitch > 0 > second.gimbal_pitch
+    centers = [antenna_geometry(term)[3] for term in (first, second)]
+    assert 2.8 < metrics["distance_3d_m"] < 3.4
+    assert isclose(metrics["distance_3d_m"], dist(*centers))
+
+    # A low obstacle blocks a lowered link but passes below the raised link.
+    obstacle = DynamicObstacle(id="RF-test", x=6, y=7.5, z=0, w=0.3, h=0.5)
+    engine.dynamic_obstacles.append(obstacle)
+    run_steps(engine, 0.1)
+    assert engine.pair_alignment["los_status"] == "LoS"
+    second.target_lift_height = 0.8
+    run_steps(engine, 2)
+    assert engine.pair_alignment["los_status"] == "NLoS"
+    assert engine.pair_alignment["is_aligned"]
+    engine.dynamic_obstacles.clear()
+    assert blocked((9, 12, 1), (19, 12, 1), engine.current_scene, [])
+    assert not blocked((9, 12, 3.2), (19, 12, 3.2), engine.current_scene, [])
+
+    second.pose.x, second.pose.y = 19, 6.5
+    first.pose.x, first.pose.y = 11, 8.5
+    run_steps(engine, 4)
+    assert engine.pair_alignment["los_status"] == "NLoS"  # Ray crosses the corridor pillar.
+    second.pose.y = 10
+    run_steps(engine, 2)
+    assert engine.pair_alignment["los_status"] == "LoS"
+    initial_yaw = first.gimbal_yaw
+    engine.assign_task("ugv_02", TaskRequest(
+        task_type=TaskType.WAYPOINT_DWELL,
+        waypoints=[WaypointInput(point_id="MOVE", x=20, y=5.5, dwell_sec=0.1)],
+    ))
+    moving_lock = False
+    for _ in range(90):
+        engine.step(0.05)
+        moving_lock |= second.speed_mps > 0 and engine.pair_alignment["is_aligned"]
+    assert moving_lock and first.gimbal_yaw != initial_yaw
+    # The two face normals point in opposite directions, not back-to-back.
+    _, _, normal_a, center_a = antenna_geometry(first)
+    _, _, normal_b, center_b = antenna_geometry(second)
+    assert sum(n * (b - a) for n, a, b in zip(normal_a, center_a, center_b)) > 0
+    assert sum(n * (a - b) for n, a, b in zip(normal_b, center_a, center_b)) > 0
+
+    engine.set_alignment_mode("off")
+    run_steps(engine, 4)
+    assert engine.pair_alignment is None and (first.gimbal_yaw, first.gimbal_pitch) == (32, 12)
 
 
 def test_heterogeneous_terrain_rejection() -> None:
@@ -391,6 +472,7 @@ def test_coop_escort_track() -> None:
 if __name__ == "__main__":
     tests = [
         test_four_scenes_and_switching,
+        test_pair_antenna_alignment,
         test_heterogeneous_terrain_rejection,
         test_ugv_tasks_and_actuators,
         test_dog_posture_demo_and_fault_injections,

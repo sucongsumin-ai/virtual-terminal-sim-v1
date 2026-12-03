@@ -1,32 +1,71 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+import logging
+import os
+import sqlite3
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, Set
+from typing import Any, Dict, Literal
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from backend.adapter.platform_adapter import PlatformAdapter, StandardPlatformAdapter
 from backend.adapter.platform_v2_mqtt import PlatformV2MqttBridge
+from backend.engine.antenna_alignment import PAIR_IDS
+from backend.engine.dual_collect import CollectRequest, preset_points
 from backend.engine.pathfinder import TerrainUnreachableError
-from backend.engine.simulator import SimulationEngine
+from backend.engine.simulator import CollectionBusy, DuplicateTask, SimulationEngine
+from backend.run_history import RunHistory
 from backend.models import (
+    AlignmentModeRequest,
+    GimbalControlRequest,
     LocLossFaultRequest,
     LowBatteryFaultRequest,
     ObstacleFaultRequest,
     SpeedRequest,
+    TaskState,
+    TerminalType,
 )
 
 engine = SimulationEngine()
 adapter: PlatformAdapter = StandardPlatformAdapter()
 platform_v2_bridge = PlatformV2MqttBridge(engine)
-ws_clients: Set[WebSocket] = set()
+ws_clients: dict[WebSocket, asyncio.Queue] = {}
+log = logging.getLogger(__name__)
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+def broadcast_telemetry(payload):
+    for queue in ws_clients.values():
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(payload)
+
+
+async def send_telemetry(ws, queue, timeout=0.5):
+    try:
+        while True:
+            message = await queue.get()
+            send = asyncio.create_task(ws.send_json(message))
+            try:
+                done, _ = await asyncio.wait((send,), timeout=timeout)
+                if not done:
+                    raise asyncio.TimeoutError
+                send.result()
+            finally:
+                if not send.done():
+                    send.cancel()
+                    await asyncio.gather(send, return_exceptions=True)
+    except Exception:
+        ws_clients.pop(ws, None)
+        with suppress(Exception):
+            await asyncio.wait_for(ws.close(code=1013), timeout)
 
 
 async def _simulation_loop() -> None:
@@ -38,8 +77,15 @@ async def _simulation_loop() -> None:
     while True:
         now = loop.time()
         if now >= next_tick:
-            engine.step(tick_dt)
-            platform_v2_bridge.tick()
+            try:
+                engine.step(tick_dt)
+            except sqlite3.Error as exc:
+                log.exception("仿真存储写入失败")
+                engine.fail_collection_storage(exc)
+            try:
+                platform_v2_bridge.tick()
+            except sqlite3.Error:
+                log.exception("上位任务存储写入失败")
             next_tick = max(next_tick + tick_dt, now + 0.005)
 
         if now >= next_broadcast:
@@ -60,32 +106,43 @@ async def _simulation_loop() -> None:
                     "obstacles": snapshot["obstacles"],
                     "terminals": formatted_terminals,
                     "coop_state": adapter.format_coop_state(engine.coordinator.state),
+                    "alignment_mode": snapshot["alignment_mode"],
+                    "pair_alignment": snapshot["pair_alignment"],
+                    "collection": snapshot["collection"],
                     "events": new_events,
                 }
-                dead: Set[WebSocket] = set()
-                for ws in list(ws_clients):
-                    try:
-                        await ws.send_json(payload)
-                    except Exception:
-                        dead.add(ws)
-                ws_clients.difference_update(dead)
+                broadcast_telemetry(payload)
 
         await asyncio.sleep(max(0, min(next_tick, next_broadcast) - loop.time()))
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    platform_v2_bridge.start()
-    task = asyncio.create_task(_simulation_loop())
+    run_db = Path(os.environ.get("VTS_RUN_DB", str(FRONTEND_DIST.parents[1] / "runtime" / "vts-runs.sqlite3")))
+    run_db.parent.mkdir(parents=True, exist_ok=True)
+    history = engine.history = RunHistory(run_db)
+    task = None
     try:
+        platform_v2_bridge.start()
+        task = app.state.simulation_task = asyncio.create_task(_simulation_loop())
         yield
     finally:
-        task.cancel()
         try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        platform_v2_bridge.stop()
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        finally:
+            try:
+                platform_v2_bridge.stop()
+            finally:
+                try:
+                    engine.cancel_collection(internal=True)
+                finally:
+                    try:
+                        history.close()
+                    finally:
+                        engine.history = None
 
 
 app = FastAPI(title="Virtual Terminal Simulation System (V1)", version="1.0.0", lifespan=lifespan)
@@ -101,12 +158,15 @@ app.add_middleware(
 
 @app.get("/api/v1/health")
 def health() -> Dict[str, Any]:
-    return {"status": "ok", "scene_id": engine.current_scene.scene_id}
+    task = getattr(app.state, "simulation_task", None)
+    alive = task is not None and not task.done()
+    return {"status": "ok" if alive else "degraded", "scene_id": engine.current_scene.scene_id,
+            "simulation_loop_alive": alive}
 
 
 @app.get("/api/v1/platform-v2/status")
 def platform_v2_status() -> Dict[str, Any]:
-    return platform_v2_bridge.handler.get_status_summary()
+    return platform_v2_bridge.get_status_summary()
 
 
 @app.get("/api/v1/scenes")
@@ -138,6 +198,8 @@ def dispatch_task(terminal_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     try:
         req = adapter.parse_task_request(terminal_id, payload)
         return engine.assign_task(terminal_id, req)
+    except DuplicateTask as exc:
+        raise HTTPException(409, detail=str(exc))
     except TerrainUnreachableError as exc:
         raise HTTPException(
             status_code=422,
@@ -163,6 +225,124 @@ def send_command(terminal_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": str(exc)})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"code": "INVALID_COMMAND", "message": str(exc)})
+
+
+@app.post("/api/v1/terminals/{terminal_id}/gimbal")
+def control_gimbal(terminal_id: str, req: GimbalControlRequest) -> Dict[str, Any]:
+    with engine.lock:
+        try:
+            engine.require_collection_free(terminal_id)
+            term = engine.get_terminal(terminal_id)
+            if (engine.alignment_mode == "ugv_pair_auto" and terminal_id in PAIR_IDS
+                    and (req.demo_scan or req.yaw is not None or req.pitch is not None or req.lift_height is None)):
+                raise HTTPException(status_code=409, detail={"code": "AUTO_ALIGNMENT_ACTIVE",
+                                                           "message": "请先关闭双车天线对齐，再手动操作云台"})
+            if req.lift_height is not None:
+                if term.terminal_type != TerminalType.UGV or term.state != TaskState.IDLE or term.task_id is not None:
+                    raise ValueError("仅待命的无人车可手动调节升降杆")
+                term.target_lift_height = req.lift_height
+                engine.emit_event("API_IN", "LIFT_MANUAL_SET", terminal_id,
+                                  f"手动设定 {terminal_id} 升降杆目标 {req.lift_height:.2f} m",
+                                  {"lift_height": req.lift_height})
+            if req.demo_scan:
+                term.start_gimbal_demo_scan()
+                engine.emit_event(
+                    "API_IN",
+                    "GIMBAL_DEMO_SCAN",
+                    terminal_id,
+                    f"触发 {terminal_id} 天线云台 360° 扫描对齐演示",
+                    req.model_dump(exclude_none=True),
+                )
+            elif req.lift_height is None or req.yaw is not None or req.pitch is not None:
+                term.set_gimbal_target(
+                    yaw=req.yaw,
+                    pitch=req.pitch,
+                    align_target_id=req.align_target_id or "MANUAL",
+                )
+                engine.emit_event(
+                    "API_IN",
+                    "GIMBAL_MANUAL_SET",
+                    terminal_id,
+                    f"手动设定 {terminal_id} 云台目标 (Yaw={term.target_gimbal_yaw:.0f}°, Pitch={term.target_gimbal_pitch:.0f}°)",
+                    req.model_dump(exclude_none=True),
+                )
+            return {
+                "ok": True,
+                "terminal_id": terminal_id,
+                "target_yaw": term.target_gimbal_yaw,
+                "target_pitch": term.target_gimbal_pitch,
+                "align_state": term.align_state,
+            }
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": str(exc)})
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"code": "INVALID_ACTUATOR_COMMAND", "message": str(exc)})
+
+
+@app.post("/api/v1/sim/alignment")
+async def set_alignment(req: AlignmentModeRequest) -> Dict[str, Any]:
+    try:
+        engine.set_alignment_mode(req.alignment_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail={"code": "COOP_ACTIVE", "message": str(exc)})
+    return {"alignment_mode": engine.alignment_mode, "pair_alignment": engine.pair_alignment}
+
+
+@app.get("/api/v1/collection/preset")
+def get_collection_preset():
+    with engine.lock:
+        return {"points": [p.model_dump() for p in preset_points(engine.current_scene)]}
+
+
+@app.post("/api/v1/collection")
+def start_collection(req: CollectRequest):
+    try:
+        return engine.start_collection(req)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+    except sqlite3.Error as exc:
+        log.exception("无法建立采集记录")
+        raise HTTPException(503, detail="运行记录暂不可写，采集未启动") from exc
+    except (TerrainUnreachableError, ValueError) as exc:
+        raise HTTPException(422, detail=str(exc))
+
+
+class CancelCollectionRequest(BaseModel):
+    run_id: str
+
+
+@app.post("/api/v1/collection/cancel")
+def cancel_collection(req: CancelCollectionRequest):
+    try:
+        return engine.cancel_collection(req.run_id)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+
+
+@app.get("/api/v1/runs")
+def list_runs(source: Literal["usrp_infra", "vts_web"] | None = None, task_type: str | None = None,
+              scene: str | None = None, status: str | None = None,
+              limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    return engine.history.list(dict(source=source, task_type=task_type, scene=scene, status=status), limit, offset)
+
+
+@app.get("/api/v1/runs/{run_id}")
+def run_detail(run_id: str):
+    data = engine.history.detail(run_id)
+    if data is None:
+        raise HTTPException(404, detail="运行记录不存在")
+    return data
+
+
+@app.get("/api/v1/runs/{run_id}/export")
+def export_run(run_id: str, format: Literal["json", "csv"] = "json"):
+    history = engine.history
+    data, cutoff = history.export_snapshot(run_id)
+    if data is None:
+        raise HTTPException(404, detail="运行记录不存在")
+    headers = {"Content-Disposition": f'attachment; filename="{data["run_id"]}.{format}"'}
+    media_type = "text/csv" if format == "csv" else "application/json"
+    return StreamingResponse(history.export_chunks(data, cutoff, format), media_type=media_type, headers=headers)
 
 
 @app.post("/api/v1/coop/tasks")
@@ -223,11 +403,18 @@ def fault_loc_loss(req: LocLossFaultRequest) -> Dict[str, Any]:
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(ws: WebSocket) -> None:
     await ws.accept()
-    ws_clients.add(ws)
+    queue = ws_clients[ws] = asyncio.Queue(maxsize=1)
+    sender = asyncio.create_task(send_telemetry(ws, queue))
+    async def receive():
+        with suppress(WebSocketDisconnect):
+            while True:
+                await ws.receive_text()
+
+    receiver = asyncio.create_task(receive())
     try:
         # Send immediate initial snapshot
         snap = engine.get_snapshot()
-        await ws.send_json(
+        queue.put_nowait(
             {
                 "type": "telemetry",
                 "scene_id": snap["scene_id"],
@@ -239,16 +426,18 @@ async def ws_telemetry(ws: WebSocket) -> None:
                     for tid, term in engine.terminals.items()
                 },
                 "coop_state": adapter.format_coop_state(engine.coordinator.state),
+                "alignment_mode": snap["alignment_mode"],
+                "pair_alignment": snap["pair_alignment"],
+                "collection": snap["collection"],
                 "events": [adapter.format_event(e) for e in list(engine.events)[-80:]],
             }
         )
-        while True:
-            # Keep connection alive; ignore client ping text
-            await ws.receive_text()
-    except WebSocketDisconnect:
-        pass
+        await asyncio.wait((sender, receiver), return_when=asyncio.FIRST_COMPLETED)
     finally:
-        ws_clients.discard(ws)
+        ws_clients.pop(ws, None)
+        sender.cancel()
+        receiver.cancel()
+        await asyncio.gather(sender, receiver, return_exceptions=True)
 
 
 if FRONTEND_DIST.exists():

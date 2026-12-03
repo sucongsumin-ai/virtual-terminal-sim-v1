@@ -21,6 +21,7 @@ from backend.models import (
 )
 
 EventCallback = Callable[[str, str, Optional[str], str, Dict[str, Any]], None]
+MOVING_LIFT_MAX_M = 0.9
 
 
 def _normalize_angle(deg: float) -> float:
@@ -46,7 +47,7 @@ def _move_angle_towards(current: float, target: float, max_delta: float) -> floa
 
 
 class VirtualTerminal:
-    """State machine & kinematic/battery/action model for ugv_01 or dog_01."""
+    """State machine and kinematic, battery, and actuator model for a terminal."""
 
     def __init__(self, terminal_id: str, terminal_type: TerminalType, emit_event: EventCallback) -> None:
         self.terminal_id = terminal_id
@@ -89,11 +90,17 @@ class VirtualTerminal:
         self._posture_hold_sec: float = 2.0
         self._posture_timer: float = 0.0
 
-        # UGV specific actuators
+        # UGV specific actuators (dual-axis gimbal with realistic angular rate limits)
         self.lift_height: float = 0.8
         self.target_lift_height: float = 0.8
         self.gimbal_yaw: float = 0.0
         self.target_gimbal_yaw: float = 0.0
+        self.gimbal_pitch: float = 0.0
+        self.target_gimbal_pitch: float = 0.0
+        self.align_state: str = "IDLE"  # IDLE | ALIGNING | LOCKED
+        self.align_target_id: Optional[str] = None
+        self._gimbal_demo_queue: List[Tuple[float, float, float]] = []
+        self._gimbal_demo_hold: float = 0.0
 
         # Quadruped specific state
         self.posture: str = "STAND"
@@ -128,6 +135,12 @@ class VirtualTerminal:
         self.target_lift_height = 0.8
         self.gimbal_yaw = 0.0
         self.target_gimbal_yaw = 0.0
+        self.gimbal_pitch = 0.0
+        self.target_gimbal_pitch = 0.0
+        self.align_state = "IDLE"
+        self.align_target_id = None
+        self._gimbal_demo_queue = []
+        self._gimbal_demo_hold = 0.0
         self.posture = "STAND"
         self.trail = [[round(self.pose.x, 2), round(self.pose.y, 2), round(self.pose.z, 2)]]
 
@@ -239,12 +252,14 @@ class VirtualTerminal:
         cp = scene.charging_points[0]
         cp_floor = int(cp.get("floor_idx", 0))
         base_x, base_y = float(cp["x"]), float(cp["y"])
-        # Assign distinct side-by-side charging bays so UGV and Quadruped never overlap
+        # Keep the second UMR clear of the original charging bays.
         bay_offsets = (
             [(0.0, 0.75), (0.0, 0.0), (0.9, 0.0)]
             if self.terminal_type == TerminalType.UGV
             else [(0.0, -0.8), (0.9, -0.5), (0.0, 0.0)]
         )
+        if self.terminal_id == "ugv_02":
+            bay_offsets = [(1.8, 0.75), (2.5, 0.0), (1.8, 0.0)]
         dock_x, dock_y = base_x, base_y
         path = None
         last_err: Optional[Exception] = None
@@ -327,10 +342,48 @@ class VirtualTerminal:
         self.alert = None
         self.target_lift_height = 0.8
         self.target_gimbal_yaw = 0.0
+        self.target_gimbal_pitch = 0.0
+        self.align_target_id = None
+        self.align_state = "IDLE"
+        self._gimbal_demo_queue = []
+        self._gimbal_demo_hold = 0.0
         self.posture = "STAND"
         self.pose.pitch = 0.0
         self._clear_task_runtime()
         self._set_state(TaskState.IDLE, "任务已取消")
+
+    def set_gimbal_target(
+        self,
+        yaw: Optional[float] = None,
+        pitch: Optional[float] = None,
+        align_target_id: Optional[str] = "MANUAL",
+    ) -> None:
+        if self.terminal_type != TerminalType.UGV:
+            return
+        self._gimbal_demo_queue = []
+        self._gimbal_demo_hold = 0.0
+        if yaw is not None:
+            self.target_gimbal_yaw = _normalize_angle(yaw)
+        if pitch is not None:
+            self.target_gimbal_pitch = max(-35.0, min(60.0, pitch))
+        self.align_target_id = align_target_id
+
+    def start_gimbal_demo_scan(self) -> None:
+        """Trigger a visible 360-deg horizontal scan + pitch elevation alignment demo."""
+        if self.terminal_type != TerminalType.UGV:
+            return
+        if self.lift_height < 1.35:
+            self.target_lift_height = 1.6
+        self.align_target_id = "SCAN_DEMO"
+        self._gimbal_demo_queue = [
+            (120.0, 14.0, 0.5),
+            (-120.0, 24.0, 0.5),
+            (35.0, 32.0, 1.4),
+        ]
+        self._gimbal_demo_hold = 0.0
+        y0, p0, _ = self._gimbal_demo_queue[0]
+        self.target_gimbal_yaw = y0
+        self.target_gimbal_pitch = p0
 
     def trigger_error(self, code: str, message: str) -> None:
         self._obstacle_resume_state = None
@@ -433,14 +486,19 @@ class VirtualTerminal:
                 self.trigger_error("PATH_BLOCKED", "前方临时障碍物完全阻断通道，已安全停障")
                 self._obstacle_resume_state = interrupted_state
 
-    def step(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
+    def step(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle],
+             pair_gimbal_target: Optional[Tuple[float, float]] = None) -> None:
         if dt <= 0:
             return
 
-        # Smoothly actuate UGV lift & gimbal
+        # Smoothly actuate UGV lift & dual-axis gimbal with realistic max angular rates
         if self.terminal_type == TerminalType.UGV:
             self.lift_height = _move_towards(self.lift_height, self.target_lift_height, 0.85 * dt)
-            self.gimbal_yaw = _move_angle_towards(self.gimbal_yaw, self.target_gimbal_yaw, 150.0 * dt)
+            yaw, pitch = pair_gimbal_target or (self.target_gimbal_yaw, self.target_gimbal_pitch)
+            self.gimbal_yaw = _move_angle_towards(self.gimbal_yaw, yaw, 60.0 * dt)
+            self.gimbal_pitch = _move_towards(self.gimbal_pitch, pitch, 45.0 * dt)
+            if pair_gimbal_target is None:
+                self._step_manual_gimbal(dt)
 
         # Battery consumption & charging
         self._update_battery(dt, scene, dynamic_obstacles)
@@ -467,11 +525,38 @@ class VirtualTerminal:
 
         if self.state in (TaskState.MOVING, TaskState.RETURNING):
             # Ensure UGV lowers lift before moving
-            if self.terminal_type == TerminalType.UGV and self.lift_height > 0.95:
+            if self.terminal_type == TerminalType.UGV and self.lift_height > MOVING_LIFT_MAX_M:
                 self.target_lift_height = 0.8
                 self.speed_mps = 0.0
                 return
             self._step_moving(dt, scene, dynamic_obstacles)
+
+    def _step_manual_gimbal(self, dt: float) -> None:
+        yaw_err = abs(_normalize_angle(self.target_gimbal_yaw - self.gimbal_yaw))
+        pitch_err = abs(self.target_gimbal_pitch - self.gimbal_pitch)
+        is_locked = yaw_err < 3.0 and pitch_err < 3.0
+
+        # Advance queued scan-and-lock sequence (for demo scan or WAYPOINT_DWELL sweep)
+        if self._gimbal_demo_queue:
+            if is_locked:
+                self._gimbal_demo_hold += dt
+                if self._gimbal_demo_hold >= self._gimbal_demo_queue[0][2]:
+                    self._gimbal_demo_queue.pop(0)
+                    self._gimbal_demo_hold = 0.0
+                    if self._gimbal_demo_queue:
+                        ny, np_, _ = self._gimbal_demo_queue[0]
+                        self.target_gimbal_yaw = ny
+                        self.target_gimbal_pitch = np_
+                        yaw_err = abs(_normalize_angle(self.target_gimbal_yaw - self.gimbal_yaw))
+                        pitch_err = abs(self.target_gimbal_pitch - self.gimbal_pitch)
+                        is_locked = yaw_err < 3.0 and pitch_err < 3.0
+
+        if self.align_target_id is not None or self._gimbal_demo_queue:
+            self.align_state = "LOCKED" if (is_locked and not self._gimbal_demo_queue) else (
+                "LOCKED" if (is_locked and len(self._gimbal_demo_queue) == 1) else "ALIGNING"
+            )
+        else:
+            self.align_state = "IDLE"
 
     def _update_battery(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
         mins = dt / 60.0
@@ -629,7 +714,16 @@ class VirtualTerminal:
                 if action.lift_height is not None:
                     self.target_lift_height = action.lift_height
                 if action.gimbal_yaw is not None:
-                    self.target_gimbal_yaw = action.gimbal_yaw
+                    # Execute a visible horizontal sweep before locking onto target gimbal_yaw
+                    sweep_yaw = _normalize_angle(action.gimbal_yaw - 65.0)
+                    self.align_target_id = wp.point_id
+                    self._gimbal_demo_queue = [
+                        (sweep_yaw, 10.0, 0.25),
+                        (action.gimbal_yaw, 12.0, 1.0),
+                    ]
+                    self._gimbal_demo_hold = 0.0
+                    self.target_gimbal_yaw = sweep_yaw
+                    self.target_gimbal_pitch = 10.0
             else:
                 if action.posture:
                     self.posture = action.posture
@@ -663,6 +757,11 @@ class VirtualTerminal:
             if self.terminal_type == TerminalType.UGV:
                 self.target_lift_height = 0.8
                 self.target_gimbal_yaw = 0.0
+                self.target_gimbal_pitch = 0.0
+                self.align_target_id = None
+                self.align_state = "IDLE"
+                self._gimbal_demo_queue = []
+                self._gimbal_demo_hold = 0.0
             else:
                 self.posture = "STAND"
                 self.pose.pitch = 0.0
@@ -731,6 +830,9 @@ class VirtualTerminal:
             extra = {
                 "lift_height": round(self.lift_height, 2),
                 "gimbal_yaw": round(self.gimbal_yaw, 1),
+                "gimbal_pitch": round(self.gimbal_pitch, 1),
+                "align_state": self.align_state,
+                "align_target_id": self.align_target_id,
                 "floor": self.floor_label,
             }
         else:

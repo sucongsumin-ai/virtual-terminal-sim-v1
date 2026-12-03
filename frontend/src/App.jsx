@@ -3,6 +3,7 @@ import { api, createTelemetrySocket } from './api/client';
 import TopBar from './components/TopBar';
 import ControlPanel from './components/ControlPanel';
 import LogDrawer from './components/LogDrawer';
+import RunHistory from './components/RunHistory';
 import SceneViewport from './scene3d/SceneViewport';
 
 const MAX_LOGS = 200;
@@ -12,6 +13,9 @@ export default function App() {
   const [sceneData, setSceneData] = useState(null);
   const [telemetry, setTelemetry] = useState(null);
   const [coopState, setCoopState] = useState(null);
+  const [alignment, setAlignment] = useState(null);
+  const [collection, setCollection] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
@@ -79,6 +83,8 @@ export default function App() {
           currentSceneIdRef.current = stateRes.scene_id;
           setTelemetry(stateRes.terminals);
           setCoopState(stateRes.coop_state || null);
+          setAlignment(stateRes.pair_alignment ?? null);
+          setCollection(stateRes.collection ?? null);
           setObstacles(stateRes.obstacles || []);
           setSpeedMultiplier(stateRes.speed_multiplier || 1);
         }
@@ -94,6 +100,8 @@ export default function App() {
         if (msg.type === 'telemetry') {
           setTelemetry(msg.terminals);
           if (msg.coop_state) setCoopState(msg.coop_state);
+          setAlignment(msg.pair_alignment ?? null);
+          setCollection(msg.collection ?? null);
           setObstacles(msg.obstacles || []);
           setSpeedMultiplier(msg.speed_multiplier || 1);
           if (msg.events?.length) appendEvents(msg.events);
@@ -226,6 +234,23 @@ export default function App() {
     }
   };
 
+  const handleAlignmentToggle = async (enabled) => {
+    try {
+      const result = await api.setAlignment(enabled ? 'ugv_pair_auto' : 'off');
+      setAlignment(result.pair_alignment);
+    } catch (err) {
+      showBanner(err.message, 'error');
+    }
+  };
+
+  const handleControlGimbal = async (terminalId, payload) => {
+    try {
+      await api.controlGimbal(terminalId, payload);
+    } catch (err) {
+      showBanner(err.message);
+    }
+  };
+
   const handleToggleObstacle = async (terminalId) => {
     try {
       await api.injectObstacle({ action: 'add', terminal_id: terminalId });
@@ -287,6 +312,7 @@ export default function App() {
           sceneData={sceneData}
           telemetry={telemetry}
           coopState={coopState}
+          alignment={alignment}
           obstacles={obstacles}
           viewMode={viewMode}
           activeFloor={activeFloor}
@@ -304,6 +330,17 @@ export default function App() {
           sceneData={sceneData}
           telemetry={telemetry}
           coopState={coopState}
+          alignment={alignment}
+          onToggleAlignment={handleAlignmentToggle}
+          collection={collection}
+          onCollectionUpdate={setCollection}
+          onCollectionResync={async (reason) => {
+            showBanner(`状态已过期：${reason}`, 'warn');
+            const state = await api.getState();
+            setCollection(state.collection ?? null);
+            if (state.scene_id !== sceneData?.scene_id) await loadSceneJson(state.scene_id);
+          }}
+          onOpenHistory={() => setHistoryOpen(true)}
           obstacles={obstacles}
           selectedTerminal={selectedTerminal}
           draftWaypoints={draftWaypoints}
@@ -321,6 +358,7 @@ export default function App() {
           onDispatchTask={handleDispatchTask}
           onDispatchCoopTask={handleDispatchCoopTask}
           onCoopCommand={handleCoopCommand}
+          onControlGimbal={handleControlGimbal}
           onRunTemplate={handleRunTemplate}
           onSendCommand={handleSendCommand}
           onToggleObstacle={handleToggleObstacle}
@@ -331,6 +369,7 @@ export default function App() {
       </div>
 
       <LogDrawer logs={logs} onClear={() => setLogs([])} />
+      {historyOpen && <RunHistory scenes={scenes} onClose={() => setHistoryOpen(false)} />}
     </div>
   );
 }

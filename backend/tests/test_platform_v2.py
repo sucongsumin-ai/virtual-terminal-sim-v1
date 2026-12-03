@@ -13,12 +13,14 @@ if str(ROOT) not in sys.path:
 
 from backend.adapter.platform_v2_mqtt import (
     PlatformV2Config,
+    PlatformV2MultiNodeHandler,
     PlatformV2ProtocolHandler,
     canonical_json_bytes,
     compute_result_id,
 )
 from backend.engine.simulator import SimulationEngine
-from backend.models import TaskState
+from backend.engine.terminal import VirtualTerminal
+from backend.models import TaskState, TerminalType
 
 CONTRACTS_DIR = ROOT.parent / "platform-v2-api" / "contracts"
 SCHEMA = json.loads((CONTRACTS_DIR / "endpoint-v2.schema.json").read_text(encoding="utf-8"))
@@ -31,7 +33,6 @@ def assert_schema_valid(payload: Dict[str, Any]) -> None:
 
 
 def test_official_ack_sha256_vectors() -> None:
-    # Verify both official result->ack vectors in endpoint-v2.examples.json
     checked = 0
     for idx, entry in enumerate(EXAMPLES):
         if entry["payload"].get("kind") == "result":
@@ -48,19 +49,46 @@ def test_official_ack_sha256_vectors() -> None:
 def test_register_heartbeat_measurement_schema() -> None:
     engine = SimulationEngine()
     sent: List[Tuple[str, Dict[str, Any]]] = []
-    cfg = PlatformV2Config(enabled=True, node_id="virtual-robot-node-01")
-    handler = PlatformV2ProtocolHandler(engine, cfg, lambda t, p: sent.append((t, p)), boot_id="boot-test-01")
+    cfg = PlatformV2Config(enabled=True)
+    handler = PlatformV2MultiNodeHandler(engine, cfg, lambda t, p: sent.append((t, p)))
 
     handler.on_connected(now_mono=10.0)
     handler.tick(now_mono=11.5, now_utc=1795745000.0)
 
-    kinds = [p["kind"] for _, p in sent]
-    assert "register" in kinds
-    assert "heartbeat" in kinds
-    assert "measurement" in kinds
+    registers = [p for _, p in sent if p["kind"] == "register"]
+    assert {r["node_id"] for r in registers} == {"ugv-01", "ugv-02", "dog-01"}
+    assert len({r["boot_id"] for r in registers}) == 3
+    for reg in registers:
+        assert len(reg["devices"]) == 1
+        assert reg["devices"][0]["device_id"] == reg["node_id"].replace("-", "_")
+
+    ugv_metrics = {p["metric"] for _, p in sent if p["kind"] == "measurement" and p["node_id"] == "ugv-01"}
+    dog_metrics = {p["metric"] for _, p in sent if p["kind"] == "measurement" and p["node_id"] == "dog-01"}
+    assert {"battery_pct", "pose_x", "pose_y", "lift_height", "gimbal_yaw", "gimbal_pitch", "align_state_code"} <= ugv_metrics
+    assert {p["metric"] for _, p in sent if p["kind"] == "measurement" and p["node_id"] == "ugv-02"} == ugv_metrics
+    assert {"battery_pct", "pose_x", "pose_y", "floor_idx"} <= dog_metrics
+
     for topic, payload in sent:
-        assert topic.startswith("platform/v2/nodes/virtual-robot-node-01/")
+        node_id = payload["node_id"]
+        assert topic.startswith(f"platform/v2/nodes/{node_id}/")
         assert_schema_valid(payload)
+
+    summary = handler.get_status_summary()
+    assert summary["connected"] is True
+    assert set(summary["devices"]) == {"ugv_01", "ugv_02", "dog_01"}
+    assert len(summary["nodes"]) == 3
+
+    sent.clear()
+    handler.tick(now_mono=12.0, now_utc=1795745000.5)
+    assert not any(p["kind"] == "measurement" for _, p in sent)
+    handler.tick(now_mono=12.5, now_utc=1795745001.0)
+    assert {p["node_id"] for _, p in sent if p["kind"] == "measurement"} == {"ugv-01", "ugv-02", "dog-01"}
+
+    # Dynamic terminal addition auto-registers without hardcoding
+    engine.terminals["ugv_03"] = VirtualTerminal("ugv_03", TerminalType.UGV, engine.emit_event)
+    sent.clear()
+    handler.tick(now_mono=12.6, now_utc=1795745001.0)
+    assert any(p["kind"] == "register" and p["node_id"] == "ugv-03" for _, p in sent)
 
 
 def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
@@ -68,17 +96,17 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     engine.switch_scene("corridor_lab")
     engine.set_speed(5.0)
     sent: List[Tuple[str, Dict[str, Any]]] = []
-    cfg = PlatformV2Config(enabled=True, node_id="virtual-robot-node-01")
-    handler = PlatformV2ProtocolHandler(engine, cfg, lambda t, p: sent.append((t, p)), boot_id="boot-test-02")
+    cfg = PlatformV2Config(enabled=True)
+    handler = PlatformV2MultiNodeHandler(engine, cfg, lambda t, p: sent.append((t, p)))
     handler.on_connected(now_mono=100.0)
 
-    cmd_topic = handler.topic("command")
+    cmd_topic = "platform/v2/nodes/ugv-01/command"
     exec_cmd = {
         "version": 2,
         "kind": "command",
-        "node_id": cfg.node_id,
+        "node_id": "ugv-01",
         "task_id": "nav-ugv-01",
-        "device_id": "ugv-01",
+        "device_id": "ugv_01",
         "lease_token": "lease-001",
         "operation": "navigation.goto",
         "parameters": {"x": 14.0, "y": 5.2, "yaw": 0.0, "frame": "map"},
@@ -87,15 +115,14 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     assert_schema_valid(exec_cmd)
     handler.handle_incoming(cmd_topic, exec_cmd, now_mono=100.5)
 
-    auth_reqs = [p for _, p in sent if p["kind"] == "authorization_request"]
+    auth_reqs = [p for _, p in sent if p["kind"] == "authorization_request" and p["node_id"] == "ugv-01"]
     assert len(auth_reqs) == 1
     assert_schema_valid(auth_reqs[0])
 
-    # Platform grants execution authorization
     auth_reply = {
         "version": 2,
         "kind": "authorization_reply",
-        "node_id": cfg.node_id,
+        "node_id": "ugv-01",
         "task_id": "nav-ugv-01",
         "lease_token": "lease-001",
         "nonce": auth_reqs[0]["nonce"],
@@ -105,11 +132,10 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     assert_schema_valid(auth_reply)
     handler.handle_incoming(cmd_topic, auth_reply, now_mono=100.7)
 
-    statuses = [p for _, p in sent if p["kind"] == "status"]
+    statuses = [p for _, p in sent if p["kind"] == "status" and p["node_id"] == "ugv-01"]
     assert len(statuses) == 1 and statuses[0]["state"] == "RUNNING"
     assert_schema_valid(statuses[0])
 
-    # Run simulation until ugv_01 arrives
     t_mono = 100.8
     for _ in range(300):
         engine.step(0.05)
@@ -122,20 +148,19 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     assert len(results) == 1
     res = results[0]
     assert_schema_valid(res)
+    assert res["node_id"] == "ugv-01"
     assert res["state"] == "COMPLETED"
     assert res["stopped"] is True
     assert res["error"] is None
+    assert "static_config" in res["metadata"]
 
-    # Retransmit before ACK
     handler.tick(now_mono=t_mono + 2.5, now_utc=1795745200.0)
-    results_after_retry = [p for _, p in sent if p["kind"] == "result"]
-    assert len(results_after_retry) == 2
+    assert len([p for _, p in sent if p["kind"] == "result"]) == 2
 
-    # Send matching ACK -> retransmission stops
     ack_msg = {
         "version": 2,
         "kind": "ack",
-        "node_id": cfg.node_id,
+        "node_id": "ugv-01",
         "task_id": "nav-ugv-01",
         "lease_token": "lease-001",
         "result_id": compute_result_id(res),
@@ -145,91 +170,172 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     handler.tick(now_mono=t_mono + 6.0, now_utc=1795745210.0)
     assert len([p for _, p in sent if p["kind"] == "result"]) == 2
 
-    # Duplicate execute should resend result without re-running robot
     handler.handle_incoming(cmd_topic, exec_cmd, now_mono=t_mono + 6.5)
     assert engine.terminals["ugv_01"].state == TaskState.IDLE
     assert len([p for _, p in sent if p["kind"] == "result"]) == 3
+
+
+def test_concurrent_multi_node_and_cancel_isolation() -> None:
+    engine = SimulationEngine()
+    engine.switch_scene("corridor_lab")
+    engine.set_speed(5.0)
+    sent: List[Tuple[str, Dict[str, Any]]] = []
+    cfg = PlatformV2Config(enabled=True)
+    handler = PlatformV2MultiNodeHandler(engine, cfg, lambda t, p: sent.append((t, p)))
+    handler.on_connected(now_mono=10.0)
+
+    for node_id, device_id, task_id, lease, x, y in [
+        ("ugv-01", "ugv_01", "concurrent-ugv", "lease-u1", 15.0, 5.2),
+        ("ugv-02", "ugv_02", "concurrent-ugv-02", "lease-u2", 12.0, 7.5),
+        ("dog-01", "dog_01", "concurrent-dog", "lease-d1", 12.0, 5.2),
+    ]:
+        cmd_topic = f"platform/v2/nodes/{node_id}/command"
+        handler.handle_incoming(
+            cmd_topic,
+            {
+                "version": 2,
+                "kind": "command",
+                "node_id": node_id,
+                "task_id": task_id,
+                "device_id": device_id,
+                "lease_token": lease,
+                "operation": "navigation.goto",
+                "parameters": {"x": x, "y": y, "yaw": 0.0, "frame": "map"},
+                "action": "execute",
+            },
+            now_mono=10.2,
+        )
+        nonce = [p for _, p in sent if p["kind"] == "authorization_request" and p["task_id"] == task_id][0]["nonce"]
+        handler.handle_incoming(
+            cmd_topic,
+            {
+                "version": 2,
+                "kind": "authorization_reply",
+                "node_id": node_id,
+                "task_id": task_id,
+                "lease_token": lease,
+                "nonce": nonce,
+                "allowed": True,
+                "remaining_s": 30.0,
+            },
+            now_mono=10.3,
+        )
+
+    assert engine.terminals["ugv_01"].task_id == "concurrent-ugv"
+    assert engine.terminals["ugv_02"].task_id == "concurrent-ugv-02"
+    assert engine.terminals["dog_01"].task_id == "concurrent-dog"
+
+    # Cancel only ugv-01 while dog-01 runs to completion
+    handler.handle_incoming(
+        "platform/v2/nodes/ugv-01/command",
+        {
+            "version": 2,
+            "kind": "command",
+            "node_id": "ugv-01",
+            "task_id": "concurrent-ugv",
+            "device_id": "ugv_01",
+            "lease_token": "lease-u1",
+            "operation": "navigation.goto",
+            "parameters": {"x": 15.0, "y": 5.2, "yaw": 0.0, "frame": "map"},
+            "action": "cancel",
+        },
+        now_mono=10.5,
+    )
+    t_mono = 10.6
+    for _ in range(300):
+        engine.step(0.05)
+        t_mono += 0.05
+        handler.tick(now_mono=t_mono, now_utc=1795745300.0 + t_mono)
+        if {"concurrent-dog", "concurrent-ugv-02"} <= {p["task_id"] for _, p in sent if p["kind"] == "result"}:
+            break
+
+    ugv_res = [p for _, p in sent if p["kind"] == "result" and p["task_id"] == "concurrent-ugv"]
+    dog_res = [p for _, p in sent if p["kind"] == "result" and p["task_id"] == "concurrent-dog"]
+    ugv_02_res = next(p for _, p in sent if p["kind"] == "result" and p["task_id"] == "concurrent-ugv-02")
+    assert len(ugv_res) >= 1 and ugv_res[0]["state"] == "CANCELLED" and ugv_res[0]["node_id"] == "ugv-01"
+    assert dog_res and all(p["state"] == "COMPLETED" and p["node_id"] == "dog-01" for p in dog_res)
+    assert ugv_02_res["state"] == "COMPLETED" and ugv_02_res["node_id"] == "ugv-02"
+    assert_schema_valid(ugv_02_res)
+    assert_schema_valid(ugv_res[0])
+    assert_schema_valid(dog_res[0])
 
 
 def test_unreachable_cancel_and_expired_auth_semantics() -> None:
     engine = SimulationEngine()
     engine.switch_scene("corridor_lab")
     sent: List[Tuple[str, Dict[str, Any]]] = []
-    cfg = PlatformV2Config(enabled=True, node_id="virtual-robot-node-01")
-    handler = PlatformV2ProtocolHandler(engine, cfg, lambda t, p: sent.append((t, p)), boot_id="boot-test-03")
+    cfg = PlatformV2Config(enabled=True)
+    handler = PlatformV2MultiNodeHandler(engine, cfg, lambda t, p: sent.append((t, p)))
     handler.on_connected(now_mono=10.0)
-    cmd_topic = handler.topic("command")
 
-    # 1. Cancel arrives BEFORE execute -> must never start, returns CANCELLED
+    dog_topic = "platform/v2/nodes/dog-01/command"
     cancel_first = {
         "version": 2,
         "kind": "command",
-        "node_id": cfg.node_id,
+        "node_id": "dog-01",
         "task_id": "pre-cancelled-01",
-        "device_id": "dog-01",
+        "device_id": "dog_01",
         "lease_token": "lease-c1",
         "operation": "navigation.goto",
         "parameters": {"x": 20.0, "y": 5.2, "yaw": 0.0, "frame": "map"},
         "action": "cancel",
     }
-    handler.handle_incoming(cmd_topic, cancel_first, now_mono=11.0)
-    exec_after_cancel = {**cancel_first, "action": "execute"}
-    handler.handle_incoming(cmd_topic, exec_after_cancel, now_mono=11.2)
+    handler.handle_incoming(dog_topic, cancel_first, now_mono=11.0)
+    handler.handle_incoming(dog_topic, {**cancel_first, "action": "execute"}, now_mono=11.2)
     res_c1 = [p for _, p in sent if p["kind"] == "result" and p["task_id"] == "pre-cancelled-01"]
     assert len(res_c1) == 1 and res_c1[0]["state"] == "CANCELLED" and res_c1[0]["stopped"] is True
     assert_schema_valid(res_c1[0])
     assert engine.terminals["dog_01"].state == TaskState.IDLE
 
-    # 2. Expired authorization (remaining_s elapsed before reply) -> must not start
     exec_exp = {
         "version": 2,
         "kind": "command",
-        "node_id": cfg.node_id,
+        "node_id": "dog-01",
         "task_id": "expired-auth-01",
-        "device_id": "dog-01",
+        "device_id": "dog_01",
         "lease_token": "lease-e1",
         "operation": "navigation.goto",
         "parameters": {"x": 20.0, "y": 5.2, "yaw": 0.0, "frame": "map"},
         "action": "execute",
     }
-    handler.handle_incoming(cmd_topic, exec_exp, now_mono=20.0)
+    handler.handle_incoming(dog_topic, exec_exp, now_mono=20.0)
     nonce = [p for _, p in sent if p["kind"] == "authorization_request" and p["task_id"] == "expired-auth-01"][0]["nonce"]
     handler.handle_incoming(
-        cmd_topic,
+        dog_topic,
         {
             "version": 2,
             "kind": "authorization_reply",
-            "node_id": cfg.node_id,
+            "node_id": "dog-01",
             "task_id": "expired-auth-01",
             "lease_token": "lease-e1",
             "nonce": nonce,
             "allowed": True,
             "remaining_s": 1.0,
         },
-        now_mono=22.0,  # > 20.0 + 1.0 -> expired
+        now_mono=22.0,
     )
     assert engine.terminals["dog_01"].state == TaskState.IDLE
 
-    # 3. UGV unreachable terrain (NARROW_PASS) -> FAILED with stopped=True
+    ugv_topic = "platform/v2/nodes/ugv-01/command"
     exec_narrow = {
         "version": 2,
         "kind": "command",
-        "node_id": cfg.node_id,
+        "node_id": "ugv-01",
         "task_id": "ugv-narrow-01",
-        "device_id": "ugv-01",
+        "device_id": "ugv_01",
         "lease_token": "lease-n1",
         "operation": "navigation.goto",
         "parameters": {"x": 21.0, "y": 12.6, "yaw": 0.0, "frame": "map"},
         "action": "execute",
     }
-    handler.handle_incoming(cmd_topic, exec_narrow, now_mono=30.0)
+    handler.handle_incoming(ugv_topic, exec_narrow, now_mono=30.0)
     nonce2 = [p for _, p in sent if p["kind"] == "authorization_request" and p["task_id"] == "ugv-narrow-01"][0]["nonce"]
     handler.handle_incoming(
-        cmd_topic,
+        ugv_topic,
         {
             "version": 2,
             "kind": "authorization_reply",
-            "node_id": cfg.node_id,
+            "node_id": "ugv-01",
             "task_id": "ugv-narrow-01",
             "lease_token": "lease-n1",
             "nonce": nonce2,
@@ -248,6 +354,7 @@ if __name__ == "__main__":
         test_official_ack_sha256_vectors,
         test_register_heartbeat_measurement_schema,
         test_navigation_goto_full_lifecycle_and_ack_retry,
+        test_concurrent_multi_node_and_cancel_isolation,
         test_unreachable_cancel_and_expired_auth_semantics,
     ]
     for fn in tests:

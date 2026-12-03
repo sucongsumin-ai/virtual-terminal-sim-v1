@@ -346,22 +346,37 @@ export function buildSceneGroup(sceneJson, options = {}) {
     }
   }
 
-  // Architectural structures with cutaway wall support (1.2m architectural section cap)
+  // Architectural structures with calibrated real-scale heights (3.0m standard / 3.6m stairwell_2f)
+  const isStairwell = sceneJson.scene_id === 'stairwell_2f';
+  const standardFloorH = isStairwell ? 3.6 : 3.0;
+
   for (const st of sceneJson.structures || []) {
     const fIdx = st.floor_idx ?? 0;
     const fg = getFloorGroup(fIdx);
-    const { x, y, w, h, z = 0, height_z = 3.0, type } = st;
+    const { x, y, w, h, z = 0, height_z = standardFloorH, type } = st;
     const cx = x + w / 2;
     const cy = y + h / 2;
+
+    // Calibrate real architectural wall/pillar/door heights per scene
+    let realH = height_z;
+    if (type === 'wall' || type === 'pillar') {
+      if (isStairwell) {
+        realH = height_z >= 5.0 ? 7.2 : height_z >= 2.0 ? 3.6 : height_z;
+      } else if (height_z >= 2.5 && height_z <= 3.8) {
+        realH = 3.0;
+      }
+    } else if (type === 'glass_door') {
+      realH = Math.min(2.45, standardFloorH - 0.5);
+    }
 
     const effH =
       !is2D && cutaway
         ? type === 'building'
-          ? Math.min(height_z, 2.2)
+          ? Math.min(realH, 2.2)
           : type === 'wall' || type === 'glass_door' || type === 'pillar'
-          ? Math.min(height_z, 1.2)
-          : height_z
-        : height_z;
+          ? Math.min(realH, 1.2)
+          : realH
+        : realH;
 
     if (type === 'wall') {
       const baseH = is2D ? 0 : Math.min(0.14, effH * 0.15);

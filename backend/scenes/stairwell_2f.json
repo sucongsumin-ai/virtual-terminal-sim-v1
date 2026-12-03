@@ -85,6 +85,7 @@
   ],
   "spawns": {
     "ugv_01": { "x": 5.5, "y": 9.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
+    "ugv_02": { "x": 8.5, "y": 9.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
     "dog_01": { "x": 5.5, "y": 6.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
   },
   "charging_points": [

@@ -63,6 +63,11 @@ class CoopCoordinator:
     def _restore_terminal_defaults(self) -> None:
         for term in self.terminals.values():
             term.speed_scale = 1.0
+        ugv = self.terminals.get("ugv_01")
+        if ugv is not None:
+            ugv.align_target_id = None
+            ugv.target_gimbal_pitch = 0.0
+            ugv._gimbal_demo_queue = []
 
     def _set_phase(self, phase: str, summary: str, payload: Optional[Dict[str, Any]] = None) -> None:
         if self.state.phase == phase:
@@ -77,21 +82,27 @@ class CoopCoordinator:
             {"coop_id": self.state.coop_id, "from": old, "to": phase, **(payload or {})},
         )
 
-    def _compute_distance_and_gimbal(self) -> Tuple[float, float]:
+    def _compute_distance_and_gimbal(self, target_id: str = "dog_01") -> Tuple[float, float, float]:
         ugv = self.terminals["ugv_01"]
-        dog = self.terminals["dog_01"]
-        dx = dog.pose.x - ugv.pose.x
-        dy = dog.pose.y - ugv.pose.y
-        dz = dog.pose.z - ugv.pose.z
-        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        target = self.terminals[target_id]
+        dx = target.pose.x - ugv.pose.x
+        dy = target.pose.y - ugv.pose.y
+        panel_z = ugv.pose.z + ugv.lift_height
+        target_z = target.pose.z + 0.52
+        dz = target_z - panel_z
+        dist = math.sqrt(dx * dx + dy * dy + (target.pose.z - ugv.pose.z) ** 2)
         global_bearing = math.degrees(math.atan2(dy, dx))
         rel_gimbal = _normalize_angle(global_bearing - ugv.pose.yaw)
-        return round(dist, 2), round(rel_gimbal, 1)
+        horiz = max(0.35, math.hypot(dx, dy))
+        pitch_deg = max(-35.0, min(55.0, math.degrees(math.atan2(dz, horiz))))
+        return round(dist, 2), round(rel_gimbal, 1), round(pitch_deg, 1)
 
-    def _aim_ugv_gimbal_at_dog(self) -> Tuple[float, float]:
-        dist, rel_gimbal = self._compute_distance_and_gimbal()
+    def _aim_ugv_gimbal_at_dog(self, target_id: str = "dog_01") -> Tuple[float, float]:
+        dist, rel_gimbal, pitch_deg = self._compute_distance_and_gimbal(target_id)
         ugv = self.terminals["ugv_01"]
         ugv.target_gimbal_yaw = rel_gimbal
+        ugv.target_gimbal_pitch = pitch_deg
+        ugv.align_target_id = target_id
         self.state.distance_m = dist
         self.state.gimbal_target_deg = rel_gimbal
         return dist, rel_gimbal
@@ -208,7 +219,7 @@ class CoopCoordinator:
 
             self._handoff_wp = handoff_wp
             self._final_wp = final_wp
-            dist, rel_gimbal = self._compute_distance_and_gimbal()
+            dist, rel_gimbal, _ = self._compute_distance_and_gimbal()
             self.state = CoopState(
                 active=True,
                 coop_id=coop_id,
@@ -261,7 +272,7 @@ class CoopCoordinator:
             dynamic_obstacles,
         )
 
-        dist, rel_gimbal = self._compute_distance_and_gimbal()
+        dist, rel_gimbal, _ = self._compute_distance_and_gimbal()
         self._leader_history = [(leader.pose.x, leader.pose.y, leader.floor_idx)]
         self._replan_timer = 0.0
         self._escort_settle_timer = 0.0
@@ -371,7 +382,7 @@ class CoopCoordinator:
         dog = self.terminals["dog_01"]
 
         if self.state.phase == "UGV_APPROACHING":
-            dist, rel_gimbal = self._compute_distance_and_gimbal()
+            dist, rel_gimbal, _ = self._compute_distance_and_gimbal()
             self.state.distance_m = dist
             self.state.gimbal_target_deg = rel_gimbal
             if ugv.state == TaskState.IDLE:

@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { TERMINALS } from '../terminals';
+import { CollectionPanel } from './CollectionPanel';
 
 const STATE_LABELS = {
   IDLE: '待命中',
@@ -39,6 +41,12 @@ const TERRAIN_LABELS = {
   CHARGING_ZONE: '充电区',
 };
 
+const ALIGN_LABELS = {
+  IDLE: '待命',
+  ALIGNING: '正在对齐',
+  LOCKED: '已锁定',
+};
+
 const UGV_TASKS = [
   { value: 'WAYPOINT_DWELL', label: '多点停泊升杆' },
   { value: 'ROUTE_PATROL', label: '路线循环巡检' },
@@ -55,6 +63,12 @@ export default function ControlPanel({
   sceneData,
   telemetry,
   coopState,
+  alignment,
+  onToggleAlignment,
+  collection,
+  onCollectionUpdate,
+  onCollectionResync,
+  onOpenHistory,
   obstacles,
   selectedTerminal,
   draftWaypoints,
@@ -70,6 +84,7 @@ export default function ControlPanel({
   onDispatchTask,
   onDispatchCoopTask,
   onCoopCommand,
+  onControlGimbal,
   onRunTemplate,
   onSendCommand,
   onToggleObstacle,
@@ -77,7 +92,11 @@ export default function ControlPanel({
   onInjectLowBattery,
   onInjectLocLoss,
 }) {
-  const isUgv = selectedTerminal === 'ugv_01';
+  const isUgv = TERMINALS[selectedTerminal].isUgv;
+  const pairAuto = Boolean(alignment);
+  const collecting = collection && !['COMPLETED', 'CANCELLED', 'FAILED'].includes(collection.phase);
+  const gimbalTerminal = isUgv ? selectedTerminal : 'ugv_01';
+  const gimbalTelemetry = telemetry?.[gimbalTerminal]?.extra;
   const taskOptions = isUgv ? UGV_TASKS : DOG_TASKS;
 
   const [activeTab, setActiveTab] = useState('demo'); // 'demo' | 'custom' | 'fault'
@@ -92,9 +111,19 @@ export default function ControlPanel({
   const [dogPosture, setDogPosture] = useState('TILT_15');
   const [presetWpId, setPresetWpId] = useState('');
   const [coopTargetDist, setCoopTargetDist] = useState(5.0);
+  const [manualYaw, setManualYaw] = useState(0);
+  const [manualPitch, setManualPitch] = useState(0);
+  const [manualLift, setManualLift] = useState(0.8);
+  const [alignmentPending, setAlignmentPending] = useState(false);
 
   useEffect(() => {
-    setTaskType(selectedTerminal === 'ugv_01' ? 'WAYPOINT_DWELL' : 'TERRAIN_REACH');
+    setManualYaw(Math.round(gimbalTelemetry?.gimbal_yaw ?? 0));
+    setManualPitch(Math.round(gimbalTelemetry?.gimbal_pitch ?? 0));
+    setManualLift(gimbalTelemetry?.lift_height ?? 0.8);
+  }, [gimbalTerminal, pairAuto]);
+
+  useEffect(() => {
+    setTaskType(TERMINALS[selectedTerminal].isUgv ? 'WAYPOINT_DWELL' : 'TERRAIN_REACH');
   }, [selectedTerminal]);
 
   useEffect(() => {
@@ -405,14 +434,15 @@ export default function ControlPanel({
     const stateCn = STATE_LABELS[stateCode] || stateCode;
 
     const actionLine =
-      tid === 'ugv_01'
+      TERMINALS[tid].isUgv
         ? `杆高 ${(t?.extra?.lift_height ?? 0.8).toFixed(1)}m · 云台 ${Math.round(t?.extra?.gimbal_yaw ?? 0)}°`
         : `${POSTURE_LABELS[t?.extra?.posture] || '站立待命'} · ${t?.extra?.floor || '1F'}`;
 
     return (
       <div
         key={tid}
-        className={`terminal-card ${isSelected ? (tid === 'ugv_01' ? 'selected-ugv' : 'selected-dog') : ''}`}
+        className={`terminal-card ${isSelected ? (TERMINALS[tid].isUgv ? 'selected-ugv' : 'selected-dog') : ''}`}
+        style={{ borderColor: isSelected ? badgeColor : undefined }}
         onClick={() => onSelectTerminal(tid)}
       >
         <div className="term-header">
@@ -477,8 +507,42 @@ export default function ControlPanel({
         {/* 1. Compact Dual Terminal Cards (Always Visible) */}
         <div className="panel-header-cards">
           <div className="terminal-tabs" style={{ marginBottom: 0 }}>
-            {renderTerminalCard('ugv_01', '机器车 ugv_01', '#1d6ce0')}
-            {renderTerminalCard('dog_01', '机器狗 dog_01', '#ea580c')}
+            {Object.entries(TERMINALS).map(([id, { label, color }]) => renderTerminalCard(id, label, color))}
+          </div>
+          <CollectionPanel key={sceneData?.scene_id} scene={sceneData} collection={collection}
+            onHistory={onOpenHistory} onUpdate={onCollectionUpdate} onResync={onCollectionResync} />
+
+          <div className="step-block" style={{ marginTop: 8 }}>
+            <div className="step-head">
+              <span>双车天线对齐</span>
+              <button
+                role="switch"
+                aria-label="双车天线对齐"
+                aria-checked={pairAuto}
+                className={pairAuto ? 'active' : ''}
+                disabled={alignmentPending || collecting || Boolean(coopState?.active)}
+                title={coopState?.active ? '请先结束车狗协同任务' : undefined}
+                onClick={async () => {
+                  setAlignmentPending(true);
+                  try { await onToggleAlignment(!pairAuto); }
+                  finally { setAlignmentPending(false); }
+                }}
+              >
+                {pairAuto ? '自动' : '关闭'}
+              </button>
+            </div>
+            {alignment && (
+              <div className="kv-grid">
+                <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
+                <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
+                {['ugv_01','ugv_02'].map((id) => (
+                  <div className="kv-item" key={id}>
+                    <span className="kv-label">{id} 角误差</span>
+                    <span className="kv-val">{alignment[`${id}_angle_error_deg`] == null ? '—' : `${alignment[`${id}_angle_error_deg`].toFixed(2)}°`}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <button
@@ -561,6 +625,96 @@ export default function ControlPanel({
               ))}
 
               <div className="step-block" style={{ marginTop: 2 }}>
+                <div className="step-head" style={{ marginBottom: 6 }}>
+                  <span>{gimbalTerminal} 升降杆与云台</span>
+                  <span
+                    className={`state-pill ${
+                      gimbalTelemetry?.align_state === 'LOCKED'
+                        ? 'CHARGING'
+                        : gimbalTelemetry?.align_state === 'ALIGNING'
+                        ? 'PAUSED'
+                        : ''
+                    }`}
+                  >
+                    {ALIGN_LABELS[gimbalTelemetry?.align_state || 'IDLE']}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#475569', marginBottom: 6 }}>
+                  <span>
+                    实时 Yaw: <strong>{Math.round(gimbalTelemetry?.gimbal_yaw ?? 0)}°</strong>
+                  </span>
+                  <span>
+                    实时 Pitch: <strong>{Math.round(gimbalTelemetry?.gimbal_pitch ?? 0)}°</strong>
+                  </span>
+                </div>
+                <div className="form-row" style={{ marginBottom: 5 }}>
+                  <label style={{ minWidth: 50 }}>Yaw°</label>
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    step="5"
+                    value={manualYaw}
+                    aria-label="云台方位角"
+                    disabled={pairAuto}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setManualYaw(val);
+                      onControlGimbal?.(gimbalTerminal, { yaw: val });
+                    }}
+                  />
+                  <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 38, textAlign: 'right' }}>
+                    {manualYaw}°
+                  </span>
+                </div>
+                <div className="form-row" style={{ marginBottom: 7 }}>
+                  <label style={{ minWidth: 50 }}>Pitch°</label>
+                  <input
+                    type="range"
+                    min="-30"
+                    max="55"
+                    step="5"
+                    value={manualPitch}
+                    aria-label="云台俯仰角"
+                    disabled={pairAuto}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setManualPitch(val);
+                      onControlGimbal?.(gimbalTerminal, { pitch: val });
+                    }}
+                  />
+                  <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 38, textAlign: 'right' }}>
+                    {manualPitch}°
+                  </span>
+                </div>
+                <div className="form-row" style={{ marginBottom: 7 }}>
+                  <label htmlFor="manual-lift-height">杆高 m</label>
+                  <input id="manual-lift-height" type="range" min="0.8" max="2.5" step="0.05"
+                    disabled={collecting || telemetry?.[gimbalTerminal]?.task_state !== 'IDLE'}
+                    value={manualLift} onChange={(e) => setManualLift(Number(e.target.value))}
+                    onPointerUp={(e) => onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) })}
+                    onKeyUp={(e) => {
+                      if (/^(Arrow|Home|End|Page)/.test(e.key)) {
+                        onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) });
+                      }
+                    }}
+                  />
+                  <span>{manualLift.toFixed(2)} m</span>
+                </div>
+                <button
+                  className="btn-primary"
+                  style={{ width: '100%', padding: '6px 10px', fontSize: 12 }}
+                  disabled={pairAuto}
+                  onClick={() => {
+                    onFocusTerminal?.(gimbalTerminal);
+                    onControlGimbal?.(gimbalTerminal, { demo_scan: true });
+                  }}
+                >
+                  一键旋转对齐演示（360° 扫描 + 俯仰锁定）
+                </button>
+              </div>
+
+              <div className="step-block" style={{ marginTop: 2 }}>
                 <div className="form-row" style={{ marginBottom: 0 }}>
                   <label style={{ minWidth: 82 }}>跟随目标间距</label>
                   <input
@@ -589,18 +743,12 @@ export default function ControlPanel({
                   </span>
                 </div>
                 <div className="btn-grid-2">
-                  <button
-                    className={isUgv ? 'active' : ''}
-                    onClick={() => onSelectTerminal('ugv_01')}
-                  >
-                    机器车 ugv_01
-                  </button>
-                  <button
-                    className={!isUgv ? 'active' : ''}
-                    onClick={() => onSelectTerminal('dog_01')}
-                  >
-                    机器狗 dog_01
-                  </button>
+                  {Object.entries(TERMINALS).map(([id, { label }]) => (
+                    <button key={id} className={id === selectedTerminal ? 'active' : ''}
+                      onClick={() => onSelectTerminal(id)}>
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -758,7 +906,7 @@ export default function ControlPanel({
                   disabled={taskType !== 'AUTO_CHARGE' && draftWaypoints.length === 0}
                   onClick={handleDispatch}
                 >
-                  下发执行（{isUgv ? '机器车 ugv_01' : '机器狗 dog_01'}）
+                  下发执行（{TERMINALS[selectedTerminal].label}）
                 </button>
               </div>
             </>
@@ -767,7 +915,7 @@ export default function ControlPanel({
           {activeTab === 'fault' && (
             <>
               <div style={{ fontSize: 11.5, color: '#5a6d85', lineHeight: 1.4 }}>
-                当前测试对象：<strong>{isUgv ? '机器车 ugv_01' : '机器狗 dog_01'}</strong>（点击上方状态卡可切换）
+                当前测试对象：<strong>{TERMINALS[selectedTerminal].label}</strong>（点击上方状态卡可切换）
               </div>
 
               <div className="fault-card">
