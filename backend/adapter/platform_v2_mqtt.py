@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.simulator import CollectionBusy, SimulationEngine
+from backend.engine.task_summary import clean_message, terminal_summary
 from backend.engine.terminal import VirtualTerminal
 from backend.models import TaskRequest, TaskState, TaskType, TerminalType, WaypointInput
 
@@ -126,7 +127,7 @@ class _TaskRecord:
     status: str = "AUTH_PENDING"  # AUTH_PENDING | RUNNING | COMPLETED | CANCELLED | FAILED | REJECTED
     nonce: str = ""
     auth_requested_mono: float = 0.0
-    started_mono: float = 0.0
+    started_mono: Optional[float] = None
     deadline_mono: float = 0.0
     result_payload: Optional[Dict[str, Any]] = None
     result_id: Optional[str] = None
@@ -249,7 +250,7 @@ class PlatformV2ProtocolHandler:
             self._cancelled_before_exec.add(task_id)
             rec = self._tasks.get(task_id)
             if rec and rec.result_payload is None:
-                self._stop_and_finish(rec, "CANCELLED", error=None, now=now, never_started=rec.started_mono <= 0)
+                self._stop_and_finish(rec, "CANCELLED", error=None, now=now, never_started=rec.started_mono is None)
             elif rec and rec.result_payload is not None and not rec.acked:
                 self._send_result(rec, now)
             return
@@ -356,7 +357,10 @@ class PlatformV2ProtocolHandler:
         raw_yaw = float(params["yaw"])
         yaw_deg = math.degrees(raw_yaw) if self.config.yaw_unit == "rad" else raw_yaw
         term = self.engine.get_terminal(self.terminal_id)
-        z = self.engine.current_scene.get_elevation(term.floor_idx, x, y)
+        scene = self.engine.current_scene
+        z = scene.get_elevation(term.floor_idx, x, y)
+        named = next((wp for wp in scene.waypoints if wp.get("floor_idx", 0) == term.floor_idx
+                      and math.hypot(wp["x"] - x, wp["y"] - y) <= 0.05), None)
         task_type = TaskType.WAYPOINT_DWELL if term.terminal_type == TerminalType.UGV else TaskType.TERRAIN_REACH
 
         req = TaskRequest(
@@ -366,8 +370,8 @@ class PlatformV2ProtocolHandler:
             loop_count=1,
             waypoints=[
                 WaypointInput(
-                    point_id=f"V2_{rec.task_id[:8]}",
-                    name="平台下发目标",
+                    point_id=named["point_id"] if named else "NAV",
+                    name=named.get("name") if named else None,
                     x=x,
                     y=y,
                     z=z,
@@ -382,7 +386,7 @@ class PlatformV2ProtocolHandler:
             self._active_task_id = rec.task_id
             self.engine.external_terms[self.terminal_id] = rec.task_id
         except (TerrainUnreachableError, ValueError) as exc:
-            self._stop_and_finish(rec, "FAILED", error=str(exc)[:500], now=now)
+            self._stop_and_finish(rec, "FAILED", error=str(exc), now=now, never_started=True)
 
     def _handle_ack(self, payload: Dict[str, Any]) -> None:
         task_id = str(payload.get("task_id", ""))
@@ -391,32 +395,6 @@ class PlatformV2ProtocolHandler:
             return
         if payload.get("lease_token") == rec.lease_token and payload.get("result_id") == rec.result_id:
             rec.acked = True
-
-    def _build_dynamic_snapshot(self, term: VirtualTerminal) -> Dict[str, Any]:
-        snap: Dict[str, Any] = {
-            "scene_id": self.engine.current_scene.scene_id,
-            "task_state": term.state.value,
-            "final_pose": {
-                "x": round(term.pose.x, 3),
-                "y": round(term.pose.y, 3),
-                "z": round(term.pose.z, 3),
-                "yaw": round(term.pose.yaw, 1),
-            },
-            "battery_pct": round(term.battery_pct, 1),
-        }
-        if term.terminal_type == TerminalType.UGV:
-            snap.update(
-                {
-                    "lift_height": round(term.lift_height, 2),
-                    "gimbal_yaw": round(term.gimbal_yaw, 1),
-                    "gimbal_pitch": round(term.gimbal_pitch, 1),
-                    "align_state": term.align_state,
-                    "align_target_id": term.align_target_id,
-                }
-            )
-        else:
-            snap.update({"floor_idx": term.floor_idx, "posture": term.posture})
-        return snap
 
     def _stop_and_finish(
         self,
@@ -429,25 +407,37 @@ class PlatformV2ProtocolHandler:
         term = self.engine.get_terminal(self.terminal_id)
         with self.engine.lock:
             owns_terminal = self._active_task_id == rec.task_id
+            outcome = self.engine.external_outcomes.get(self.terminal_id) if owns_terminal else None
+            if outcome:
+                final_state, error, metrics = outcome
+                metrics = metrics.copy()
+            else:
+                metrics = term.execution_snapshot(rec.task_id)
             if owns_terminal:
-                if error is None:
-                    final_state, error = self.engine.external_outcomes.get(self.terminal_id, (final_state, error))
                 if term.task_id == rec.task_id and term.state not in (TaskState.IDLE, TaskState.ERROR):
                     term.cancel()
                 elif term.task_id == rec.task_id and term.state == TaskState.ERROR:
                     term.speed_mps = 0.0
             stopped = never_started or abs(term.speed_mps) < 1e-3
+            metrics["task_state"] = term.state.value
         rec.status = final_state
-        run_s = round(max(0.0, now - rec.started_mono), 3) if rec.started_mono > 0 else 0.0
+        run_s = 0.0 if never_started or rec.started_mono is None else round(max(0.0, now - rec.started_mono), 3)
+        metrics["duration_s"] = run_s
+        if never_started:
+            metrics.update(distance_m=0.0, dwell_s=0.0, point_label=None)
+        reason = clean_message(error, rec.task_id)
+        if final_state == "CANCELLED" and not reason:
+            reason = "上位取消"
+        message = terminal_summary(final_state, metrics, reason, rec.task_id)
         prof = self._profile()
         metadata: Dict[str, Any] = {
             "software": True,
             "device_id": self.device_id,
             "samples": rec.sample_count,
-            "transport": f"vts-v1 · 终点({round(term.pose.x, 1)}, {round(term.pose.y, 1)}) · 电量{round(term.battery_pct, 1)}%",
+            "transport": message,
             "static_config": prof["static_config"],
             "timing": {"clock": "agent_monotonic", "active_s": run_s, "run_s": run_s},
-            **self._build_dynamic_snapshot(term),
+            **metrics,
         }
         result_payload: Dict[str, Any] = {
             "version": 2,
@@ -458,12 +448,13 @@ class PlatformV2ProtocolHandler:
             "state": final_state,
             "stopped": stopped,
             "metadata": metadata,
-            "error": error,
+            "error": message if final_state in ("FAILED", "CANCELLED") else None,
         }
         rec.result_payload = result_payload
         rec.result_id = compute_result_id(result_payload)
-        self._record_outcome(rec, final_state, error or "导航已结束",
-                             {"sample_count": rec.sample_count, "run_s": run_s, "error": error})
+        self._record_outcome(rec, final_state, message,
+                             {**metrics, "sample_count": rec.sample_count, "run_s": run_s,
+                              "error": reason or None, "message": message})
         if owns_terminal:
             with self.engine.lock:
                 self._active_task_id = None
@@ -557,11 +548,12 @@ class PlatformV2ProtocolHandler:
                         term = self.engine.get_terminal(self.terminal_id)
                         outcome = self.engine.external_outcomes.get(self.terminal_id)
                         if outcome:
-                            self._stop_and_finish(rec, *outcome, now=now)
+                            self._stop_and_finish(rec, outcome[0], outcome[1], now=now)
                         elif now >= rec.deadline_mono:
-                            self._stop_and_finish(rec, "FAILED", error="task deadline exceeded", now=now)
+                            reason = "障碍物阻塞超时" if term.alert and term.alert.code == "PATH_BLOCKED" else "导航执行超时"
+                            self._stop_and_finish(rec, "FAILED", error=reason, now=now)
                         elif term.state == TaskState.ERROR:
-                            msg = term.alert.message if term.alert else "terminal entered ERROR state"
+                            msg = term.alert.message if term.alert else "终端进入故障状态"
                             self._stop_and_finish(rec, "FAILED", error=msg[:500], now=now)
                         elif term.task_id != rec.task_id:
                             self._stop_and_finish(rec, "CANCELLED", error="导航中断，未收到匹配的到点事件", now=now)

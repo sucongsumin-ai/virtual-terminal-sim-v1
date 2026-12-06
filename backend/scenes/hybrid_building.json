@@ -119,9 +119,9 @@
       "task_type": "TERRAIN_REACH",
       "loop_count": 1,
       "waypoints": [
-        { "point_id": "P05", "name": "室外广场南侧", "x": 28.0, "y": 20.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P05_DOG", "name": "室外广场南侧步巡点", "x": 29.4, "y": 20.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
         { "point_id": "P07", "name": "中央绿化带(仅狗)", "x": 34.5, "y": 13.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 2, "action": { "posture": "TILT_15" } },
-        { "point_id": "P06", "name": "广场远端旗台", "x": 40.5, "y": 13.0, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "dwell_sec": 3 }
+        { "point_id": "P06_DOG", "name": "旗台侧方巡检点", "x": 41.9, "y": 13.0, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "dwell_sec": 3 }
       ]
     },
     {

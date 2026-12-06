@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { TERMINALS } from '../terminals';
-import { CollectionPanel } from './CollectionPanel';
+import { CollectionPanel, RUN_STATES } from './CollectionPanel';
 
 const STATE_LABELS = {
   IDLE: '待命中',
@@ -13,13 +13,11 @@ const STATE_LABELS = {
   ERROR: '异常告警',
 };
 
-const POSTURE_LABELS = {
-  STAND: '站立待命',
-  WALK: '行走巡检',
-  CROUCH: '匍匐下蹲',
-  CLIMB_STAIRS: '爬楼中',
-  TILT_15: '前倾 15°',
-};
+const PANEL_TABS = [
+  ['collect', '双车采集'],
+  ['demo', '演示与任务'],
+  ['manual', '手动与测试'],
+];
 
 const COOP_PHASE_LABELS = {
   UGV_APPROACHING: '机器车前往交接点',
@@ -66,6 +64,8 @@ export default function ControlPanel({
   alignment,
   onToggleAlignment,
   collection,
+  dualAlignDemo,
+  onDualAlignDemo,
   onCollectionUpdate,
   onCollectionResync,
   onOpenHistory,
@@ -95,11 +95,14 @@ export default function ControlPanel({
   const isUgv = TERMINALS[selectedTerminal].isUgv;
   const pairAuto = Boolean(alignment);
   const collecting = collection && !['COMPLETED', 'CANCELLED', 'FAILED'].includes(collection.phase);
-  const gimbalTerminal = isUgv ? selectedTerminal : 'ugv_01';
+  const demoActive = ['DEPLOYING', 'MOVING', 'HOLDING'].includes(dualAlignDemo?.phase);
+  const pairReserved = collecting || demoActive;
+  const gimbalTerminal = selectedTerminal;
   const gimbalTelemetry = telemetry?.[gimbalTerminal]?.extra;
   const taskOptions = isUgv ? UGV_TASKS : DOG_TASKS;
 
-  const [activeTab, setActiveTab] = useState('demo'); // 'demo' | 'custom' | 'fault'
+  const panelBodyRef = useRef(null);
+  const [activeTab, setActiveTab] = useState('collect');
   const [showTelemetryDetail, setShowTelemetryDetail] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -115,6 +118,13 @@ export default function ControlPanel({
   const [manualPitch, setManualPitch] = useState(0);
   const [manualLift, setManualLift] = useState(0.8);
   const [alignmentPending, setAlignmentPending] = useState(false);
+  const [demoPending, setDemoPending] = useState(false);
+
+  const runDemoAction = async (demoId) => {
+    setDemoPending(true);
+    try { await onDualAlignDemo(demoId); }
+    finally { setDemoPending(false); }
+  };
 
   useEffect(() => {
     setManualYaw(Math.round(gimbalTelemetry?.gimbal_yaw ?? 0));
@@ -133,6 +143,13 @@ export default function ControlPanel({
   }, [sceneData?.scene_id]);
 
   const activeT = telemetry?.[selectedTerminal];
+  const commandTerminal = [selectedTerminal, ...Object.keys(TERMINALS)].find((id) =>
+    ['MOVING', 'DWELLING', 'PAUSED', 'RETURNING', 'CHARGING', 'ERROR'].includes(telemetry?.[id]?.task_state)
+    && !(pairReserved && TERMINALS[id].isUgv)
+    && !(coopState?.active && id !== 'ugv_02')
+  );
+  const commandState = telemetry?.[commandTerminal]?.task_state;
+  const canChargeSelected = !pairReserved || !isUgv;
 
   const handleAddPreset = () => {
     const wp = (sceneData?.waypoints || []).find((w) => w.point_id === presetWpId);
@@ -274,40 +291,28 @@ export default function ControlPanel({
   const getDemoCards = () => {
     const sid = sceneData?.scene_id;
     const tpls = sceneData?.templates || [];
-    const findTpl = (id) => tpls.find((t) => t.template_id === id);
+    const templateCard = (key, title, desc, id) => {
+      const template = tpls.find((item) => item.template_id === id);
+      return { key, title, desc, executor: template?.terminal_id, disabled: !template,
+        onClick: () => onRunTemplate(template) };
+    };
 
     if (sid === 'stairwell_2f') {
       return [
         {
           key: 'relay',
-          title: '车狗跨楼层接力协同',
-          tag: '车狗协同',
-          tagCls: 'coop',
-          desc: '机器车驶至 1F 楼梯口升杆 2.2m 中继，机器狗爬至 2F 打卡并返航，全程云台自动跟踪。',
+          title: '跨楼接力',
+          group: 'coop',
+          desc: '楼梯口升杆，机器狗上楼巡检',
           onClick: runRelayDemo,
         },
-        {
-          key: 'dog_climb',
-          title: '机器狗独立跨楼爬梯巡检',
-          tag: '机器狗',
-          tagCls: 'dog',
-          desc: '机器狗自主穿越折返楼梯直达 2F 观测点，实时展示高程抬升与机身俯仰变化。',
-          onClick: () => findTpl('stair_dog_climb') && onRunTemplate(findTpl('stair_dog_climb')),
-        },
-        {
-          key: 'ugv_1f',
-          title: '机器车 1F 走廊驻守升杆',
-          tag: '机器车',
-          tagCls: 'ugv',
-          desc: '机器车在 1F 走廊与楼梯口定点停泊，演示自动升杆侦察与云台旋转。',
-          onClick: () => findTpl('stair_ugv_1f_guard') && onRunTemplate(findTpl('stair_ugv_1f_guard')),
-        },
+        templateCard('dog_climb', '机器狗爬楼', '沿折返楼梯巡检二层', 'stair_dog_climb'),
+        templateCard('ugv_1f', '走廊升杆', '在一层走廊停驻作业', 'stair_ugv_1f_guard'),
         {
           key: 'reject_2f',
-          title: '测试机器车爬楼拒单',
-          tag: '异构校验',
-          tagCls: 'test',
-          desc: '向机器车强行下发 2F 目标点，验证系统自动拒单并弹出地形禁行告警。',
+          title: '楼层禁行测试',
+          desc: '验证无人车拒绝楼上目标',
+          executor: 'ugv_01',
           onClick: runUgvRejectDemo,
         },
       ];
@@ -317,34 +322,24 @@ export default function ControlPanel({
       return [
         {
           key: 'escort',
-          title: `${coopTargetDist.toFixed(1)}m 定距跟随 + 云台自动对准`,
-          tag: '车狗协同',
-          tagCls: 'coop',
-          desc: '机器狗沿主干道领航，机器车动态调速保持期望间距，顶部云台全程锁定目标。',
+          title: '车狗定距跟随',
+          group: 'coop',
+          desc: '机器狗领航，无人车定距跟随并对准',
           onClick: runEscortDemo,
         },
         {
           key: 'relay',
-          title: '跨草坪接力探查盲区',
-          tag: '车狗协同',
-          tagCls: 'coop',
-          desc: '机器车停靠硬化路边升杆中继，机器狗抄近路斜穿草坪抵达盲区并返航。',
+          title: '草坪接力',
+          group: 'coop',
+          desc: '跨草坪探查盲区并返航',
           onClick: runRelayDemo,
         },
-        {
-          key: 'ugv_loop',
-          title: '机器车硬化主干道循环巡检',
-          tag: '机器车',
-          tagCls: 'ugv',
-          desc: '机器车沿园区硬化环道执行 2 轮长距巡检，自动绕开非硬化草坪。',
-          onClick: () => findTpl('campus_ugv_loop') && onRunTemplate(findTpl('campus_ugv_loop')),
-        },
+        templateCard('ugv_loop', '园区循环巡检', '沿硬化环道巡检两圈', 'campus_ugv_loop'),
         {
           key: 'reject_grass',
-          title: '测试机器车进草坪拒单',
-          tag: '异构校验',
-          tagCls: 'test',
-          desc: '向机器车下发草坪盲区点位，验证系统拦截并上报不可通行地形告警。',
+          title: '草坪禁行测试',
+          desc: '验证无人车拒绝草坪目标',
+          executor: 'ugv_01',
           onClick: runUgvRejectDemo,
         },
       ];
@@ -354,36 +349,14 @@ export default function ControlPanel({
       return [
         {
           key: 'relay',
-          title: '大厅到广场跨台阶接力协同',
-          tag: '车狗协同',
-          tagCls: 'coop',
-          desc: '机器车停靠大厅出口升杆中继，机器狗下门口台阶穿越中央绿化带打卡返航。',
+          title: '台阶接力',
+          group: 'coop',
+          desc: '无人车中继，机器狗探查广场',
           onClick: runRelayDemo,
         },
-        {
-          key: 'ugv_ramp',
-          title: '机器车经无障碍坡道出楼升杆',
-          tag: '机器车',
-          tagCls: 'ugv',
-          desc: '机器车自动选择左侧无障碍坡道进入室外广场，到点升杆侦察。',
-          onClick: () => findTpl('hybrid_ugv_ramp') && onRunTemplate(findTpl('hybrid_ugv_ramp')),
-        },
-        {
-          key: 'dog_stairs',
-          title: '机器狗下台阶穿绿化带直达旗台',
-          tag: '机器狗',
-          tagCls: 'dog',
-          desc: '同屏对比异构路径：机器狗直接走右侧门口台阶并横穿绿化带。',
-          onClick: () => findTpl('hybrid_dog_stairs') && onRunTemplate(findTpl('hybrid_dog_stairs')),
-        },
-        {
-          key: 'dog_posture',
-          title: '机器狗广场姿态演示并返航',
-          tag: '机器狗',
-          tagCls: 'dog',
-          desc: '到点依次演示站立、匍匐下蹲、前倾 15° 姿态后自动返回室内待命位。',
-          onClick: () => findTpl('hybrid_dog_posture') && onRunTemplate(findTpl('hybrid_dog_posture')),
-        },
+        templateCard('ugv_ramp', '坡道升杆', '沿无障碍坡道出楼并升杆', 'hybrid_ugv_ramp'),
+        templateCard('dog_stairs', '穿越至旗台', '下台阶并穿过绿化带', 'hybrid_dog_stairs'),
+        templateCard('dog_posture', '广场姿态演示', '依次切换姿态并返航', 'hybrid_dog_posture'),
       ];
     }
 
@@ -391,105 +364,37 @@ export default function ControlPanel({
     return [
       {
         key: 'escort',
-        title: `${coopTargetDist.toFixed(1)}m 定距跟随 + 云台自动对准`,
-        tag: '车狗协同',
-        tagCls: 'coop',
-        desc: '机器狗沿科研走廊领航，机器车定距跟随并实时转动云台瞄准机器狗。',
+        title: '车狗定距跟随',
+        group: 'coop',
+        desc: '机器狗领航，无人车定距跟随并对准',
         onClick: runEscortDemo,
       },
-      {
-        key: 'ugv_dwell',
-        title: '机器车走廊多点升杆巡检',
-        tag: '机器车',
-        tagCls: 'ugv',
-        desc: '依次驶向实验室门前与盲区，每点自动升杆至 2.4m 并旋转云台停泊作业。',
-        onClick: () => findTpl('corridor_ugv_dwell') && onRunTemplate(findTpl('corridor_ugv_dwell')),
-      },
-      {
-        key: 'dog_avoid',
-        title: '机器狗绕障巡检 + 狭窄间探查',
-        tag: '机器狗',
-        tagCls: 'dog',
-        desc: '沿走廊巡检并深入机器车无法进入的狭窄设备间，可配合投放障碍测试绕行。',
-        onClick: () => findTpl('corridor_dog_avoid') && onRunTemplate(findTpl('corridor_dog_avoid')),
-      },
+      templateCard('ugv_dwell', '多点升杆巡检', '沿走廊逐点停驻升杆', 'corridor_ugv_dwell'),
+      templateCard('dog_avoid', '窄道绕障巡检', '绕障进入设备间', 'corridor_dog_avoid'),
       {
         key: 'reject_narrow',
-        title: '测试机器车进窄间拒单',
-        tag: '异构校验',
-        tagCls: 'test',
-        desc: '向机器车下发狭窄设备间点位，验证异构通行约束与即时告警提示。',
+        title: '窄道禁行测试',
+        desc: '验证无人车拒绝窄间目标',
+        executor: 'ugv_01',
         onClick: runUgvRejectDemo,
       },
     ];
   };
 
-  const renderTerminalCard = (tid, title, badgeColor) => {
-    const t = telemetry?.[tid];
-    const isSelected = selectedTerminal === tid;
-    const bat = t?.battery_pct ?? 0;
-    const prog = t?.progress_pct ?? 0;
-    const batColor = bat < 25 ? '#dc2626' : bat < 50 ? '#d97706' : '#16a34a';
-    const stateCode = t?.task_state || 'IDLE';
-    const stateCn = STATE_LABELS[stateCode] || stateCode;
-
-    const actionLine =
-      TERMINALS[tid].isUgv
-        ? `杆高 ${(t?.extra?.lift_height ?? 0.8).toFixed(1)}m · 云台 ${Math.round(t?.extra?.gimbal_yaw ?? 0)}°`
-        : `${POSTURE_LABELS[t?.extra?.posture] || '站立待命'} · ${t?.extra?.floor || '1F'}`;
-
+  const demoCards = activeTab === 'demo' ? getDemoCards() : [];
+  const followAvailable = demoCards.some((card) => card.onClick === runEscortDemo);
+  const renderDemoCard = ({ key, title, desc, executor, group, disabled, onClick }) => {
+    const terminal = TERMINALS[executor];
+    const label = terminal?.label ?? (group === 'coop' ? '车狗协同' : group === 'pair' ? '双车' : null);
+    const labelType = terminal ? (terminal.isUgv ? 'ugv' : 'dog') : 'joint';
     return (
-      <div
-        key={tid}
-        className={`terminal-card ${isSelected ? (TERMINALS[tid].isUgv ? 'selected-ugv' : 'selected-dog') : ''}`}
-        style={{ borderColor: isSelected ? badgeColor : undefined }}
-        onClick={() => onSelectTerminal(tid)}
-      >
-        <div className="term-header">
-          <span style={{ color: badgeColor, fontSize: 12.5 }}>{title}</span>
-          <span className={`state-pill ${stateCode}`}>{stateCn}</span>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#5a6d85' }}>
-          <span style={{ minWidth: 28 }}>电量</span>
-          <div className="battery-bar" style={{ flex: 1, margin: 0 }}>
-            <div className="battery-fill" style={{ width: `${bat}%`, background: batColor }} />
-          </div>
-          <span style={{ fontWeight: 700, minWidth: 32, textAlign: 'right' }}>{Math.round(bat)}%</span>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#5a6d85', marginTop: 4 }}>
-          <span style={{ minWidth: 28 }}>进度</span>
-          <div className="battery-bar" style={{ flex: 1, margin: 0 }}>
-            <div className="battery-fill" style={{ width: `${prog}%`, background: badgeColor }} />
-          </div>
-          <span style={{ fontWeight: 700, minWidth: 32, textAlign: 'right' }}>{prog}%</span>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginTop: 5,
-            fontSize: 11,
-            color: '#334155',
-            fontWeight: 600,
-          }}
-        >
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{actionLine}</span>
-          <button
-            className="mini-focus-btn"
-            title="镜头平滑聚焦该终端"
-            onClick={(e) => {
-              e.stopPropagation();
-              onFocusTerminal?.(tid);
-            }}
-          >
-            聚焦
-          </button>
-        </div>
-      </div>
+      <button key={key} className="demo-card" disabled={disabled} onClick={onClick}>
+        <span className="demo-card-heading">
+          <strong>{title}</strong>
+          {label && <span className={`demo-executor ${labelType}`}>{label}</span>}
+        </span>
+        <small>{desc}</small>
+      </button>
     );
   };
 
@@ -504,220 +409,105 @@ export default function ControlPanel({
       </button>
 
       <aside className={`right-panel ${collapsed ? 'collapsed' : ''}`}>
-        {/* 1. Compact Dual Terminal Cards (Always Visible) */}
-        <div className="panel-header-cards">
-          <div className="terminal-tabs" style={{ marginBottom: 0 }}>
-            {Object.entries(TERMINALS).map(([id, { label, color }]) => renderTerminalCard(id, label, color))}
+        <header className="panel-header-cards">
+          <div className="panel-header-row">
+            <strong>终端</strong>
+            <button type="button" onClick={onOpenHistory}>运行记录</button>
           </div>
-          <CollectionPanel key={sceneData?.scene_id} scene={sceneData} collection={collection}
-            onHistory={onOpenHistory} onUpdate={onCollectionUpdate} onResync={onCollectionResync} />
-
-          <div className="step-block" style={{ marginTop: 8 }}>
-            <div className="step-head">
-              <span>双车天线对齐</span>
-              <button
-                role="switch"
-                aria-label="双车天线对齐"
-                aria-checked={pairAuto}
-                className={pairAuto ? 'active' : ''}
-                disabled={alignmentPending || collecting || Boolean(coopState?.active)}
-                title={coopState?.active ? '请先结束车狗协同任务' : undefined}
-                onClick={async () => {
-                  setAlignmentPending(true);
-                  try { await onToggleAlignment(!pairAuto); }
-                  finally { setAlignmentPending(false); }
-                }}
-              >
-                {pairAuto ? '自动' : '关闭'}
-              </button>
-            </div>
-            {alignment && (
-              <div className="kv-grid">
-                <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
-                <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
-                {['ugv_01','ugv_02'].map((id) => (
-                  <div className="kv-item" key={id}>
-                    <span className="kv-label">{id} 角误差</span>
-                    <span className="kv-val">{alignment[`${id}_angle_error_deg`] == null ? '—' : `${alignment[`${id}_angle_error_deg`].toFixed(2)}°`}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            className="details-toggle"
-            onClick={() => setShowTelemetryDetail((v) => !v)}
-          >
-            {showTelemetryDetail ? '▼ 收起精确坐标与遥测' : '▶ 查看当前终端精确坐标与速度'}
-          </button>
-
-          {showTelemetryDetail && activeT && (
-            <div className="kv-grid" style={{ marginTop: 6 }}>
-              <div className="kv-item">
-                <span className="kv-label">坐标</span>
-                <span className="kv-val">
-                  {activeT.pose.x.toFixed(1)}, {activeT.pose.y.toFixed(1)}, {activeT.pose.z.toFixed(1)}
-                </span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">速度</span>
-                <span className="kv-val">{activeT.speed_mps.toFixed(2)} m/s</span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">俯仰 / 航向</span>
-                <span className="kv-val">
-                  {activeT.pose.pitch.toFixed(1)}° / {activeT.pose.yaw.toFixed(0)}°
-                </span>
-              </div>
-              <div className="kv-item">
-                <span className="kv-label">停泊 / 圈次</span>
-                <span className="kv-val">
-                  {activeT.dwell_remaining_sec > 0
-                    ? `${activeT.dwell_remaining_sec}s`
-                    : activeT.total_loops > 1
-                    ? `${activeT.current_loop}/${activeT.total_loops}`
-                    : '-'}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 2. Clear 3-Tab Navigation */}
-        <div className="panel-tabs">
-          <button
-            className={`tab-btn ${activeTab === 'demo' ? 'active' : ''}`}
-            onClick={() => setActiveTab('demo')}
-          >
-            一键演示
-          </button>
-          <button
-            className={`tab-btn ${activeTab === 'custom' ? 'active' : ''}`}
-            onClick={() => setActiveTab('custom')}
-          >
-            自定义任务
-          </button>
-          <button
-            className={`tab-btn ${activeTab === 'fault' ? 'active' : ''}`}
-            onClick={() => setActiveTab('fault')}
-          >
-            异常测试
-          </button>
-        </div>
-
-        {/* 3. Tab Scrollable Content */}
-        <div className="panel-scroll-body">
-          {activeTab === 'demo' && (
-            <>
-              <div style={{ fontSize: 11.5, color: '#5a6d85', lineHeight: 1.4 }}>
-                点击下方任意情景卡片即可直接运行，无需前置配置：
-              </div>
-
-              {getDemoCards().map((card) => (
-                <button key={card.key} className="demo-card" onClick={card.onClick}>
-                  <div className="demo-card-top">
-                    <span>{card.title}</span>
-                    <span className={`badge-tag ${card.tagCls}`}>{card.tag}</span>
-                  </div>
-                  <div className="demo-card-desc">{card.desc}</div>
+          <div className="terminal-tabs" aria-label="终端切换">
+            {Object.entries(TERMINALS).map(([id, { color }]) => {
+              const terminal = telemetry?.[id];
+              const state = terminal?.task_state;
+              const stateLabel = STATE_LABELS[state] || state || '等待遥测';
+              const battery = terminal ? `${Math.round(terminal.battery_pct)}%` : '—';
+              return (
+                <button key={id} type="button" className="terminal-card"
+                  aria-pressed={selectedTerminal === id}
+                  aria-label={`${id} ${stateLabel} ${battery}`}
+                  title={stateLabel} style={{ '--terminal-color': color }}
+                  onClick={() => { onSelectTerminal(id); onFocusTerminal?.(id); }}>
+                  <span className="terminal-dot" data-state={state} />
+                  <strong>{id}</strong>
+                  <span>{battery}</span>
                 </button>
-              ))}
+              );
+            })}
+          </div>
+        </header>
 
-              <div className="step-block" style={{ marginTop: 2 }}>
-                <div className="step-head" style={{ marginBottom: 6 }}>
-                  <span>{gimbalTerminal} 升降杆与云台</span>
-                  <span
-                    className={`state-pill ${
-                      gimbalTelemetry?.align_state === 'LOCKED'
-                        ? 'CHARGING'
-                        : gimbalTelemetry?.align_state === 'ALIGNING'
-                        ? 'PAUSED'
-                        : ''
-                    }`}
-                  >
-                    {ALIGN_LABELS[gimbalTelemetry?.align_state || 'IDLE']}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#475569', marginBottom: 6 }}>
-                  <span>
-                    实时 Yaw: <strong>{Math.round(gimbalTelemetry?.gimbal_yaw ?? 0)}°</strong>
-                  </span>
-                  <span>
-                    实时 Pitch: <strong>{Math.round(gimbalTelemetry?.gimbal_pitch ?? 0)}°</strong>
-                  </span>
-                </div>
-                <div className="form-row" style={{ marginBottom: 5 }}>
-                  <label style={{ minWidth: 50 }}>Yaw°</label>
-                  <input
-                    type="range"
-                    min="-180"
-                    max="180"
-                    step="5"
-                    value={manualYaw}
-                    aria-label="云台方位角"
-                    disabled={pairAuto}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setManualYaw(val);
-                      onControlGimbal?.(gimbalTerminal, { yaw: val });
-                    }}
-                  />
-                  <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 38, textAlign: 'right' }}>
-                    {manualYaw}°
-                  </span>
-                </div>
-                <div className="form-row" style={{ marginBottom: 7 }}>
-                  <label style={{ minWidth: 50 }}>Pitch°</label>
-                  <input
-                    type="range"
-                    min="-30"
-                    max="55"
-                    step="5"
-                    value={manualPitch}
-                    aria-label="云台俯仰角"
-                    disabled={pairAuto}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setManualPitch(val);
-                      onControlGimbal?.(gimbalTerminal, { pitch: val });
-                    }}
-                  />
-                  <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 38, textAlign: 'right' }}>
-                    {manualPitch}°
-                  </span>
-                </div>
-                <div className="form-row" style={{ marginBottom: 7 }}>
-                  <label htmlFor="manual-lift-height">杆高 m</label>
-                  <input id="manual-lift-height" type="range" min="0.8" max="2.5" step="0.05"
-                    disabled={collecting || telemetry?.[gimbalTerminal]?.task_state !== 'IDLE'}
-                    value={manualLift} onChange={(e) => setManualLift(Number(e.target.value))}
-                    onPointerUp={(e) => onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) })}
-                    onKeyUp={(e) => {
-                      if (/^(Arrow|Home|End|Page)/.test(e.key)) {
-                        onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) });
-                      }
-                    }}
-                  />
-                  <span>{manualLift.toFixed(2)} m</span>
-                </div>
+        <nav className="panel-tabs" aria-label="控制面板">
+          {PANEL_TABS.map(([tab, title]) => (
+            <button key={tab} className={`tab-btn ${activeTab === tab ? 'active' : ''}`}
+              aria-pressed={activeTab === tab}
+              onClick={() => {
+                setActiveTab(tab);
+                panelBodyRef.current.scrollTop = 0;
+              }}>
+              {title}
+            </button>
+          ))}
+        </nav>
+
+        <div className="panel-scroll-body" ref={panelBodyRef}>
+          <div className="panel-stack" hidden={activeTab !== 'collect'}>
+            <CollectionPanel key={sceneData?.scene_id} scene={sceneData} collection={collection}
+              onUpdate={onCollectionUpdate} onResync={onCollectionResync} />
+            <section className="step-block">
+              <div className="step-head">
+                <span>双车天线对齐</span>
                 <button
-                  className="btn-primary"
-                  style={{ width: '100%', padding: '6px 10px', fontSize: 12 }}
-                  disabled={pairAuto}
-                  onClick={() => {
-                    onFocusTerminal?.(gimbalTerminal);
-                    onControlGimbal?.(gimbalTerminal, { demo_scan: true });
+                  role="switch"
+                  aria-label="双车天线对齐"
+                  aria-checked={pairAuto}
+                  className={pairAuto ? 'active' : ''}
+                  disabled={alignmentPending || pairReserved || Boolean(coopState?.active)}
+                  title={coopState?.active ? '请先结束车狗协同任务' : undefined}
+                  onClick={async () => {
+                    setAlignmentPending(true);
+                    try { await onToggleAlignment(!pairAuto); }
+                    finally { setAlignmentPending(false); }
                   }}
                 >
-                  一键旋转对齐演示（360° 扫描 + 俯仰锁定）
+                  {pairAuto ? '自动' : '关闭'}
                 </button>
               </div>
+              {alignment && (
+                <div className="kv-grid">
+                  <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
+                  <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
+                  {['ugv_01','ugv_02'].map((id) => (
+                    <div className="kv-item" key={id}>
+                      <span className="kv-label">{id} 角误差</span>
+                      <span className="kv-val">{alignment[`${id}_angle_error_deg`] == null ? '—' : `${alignment[`${id}_angle_error_deg`].toFixed(2)}°`}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
 
-              <div className="step-block" style={{ marginTop: 2 }}>
-                <div className="form-row" style={{ marginBottom: 0 }}>
-                  <label style={{ minWidth: 82 }}>跟随目标间距</label>
+          {activeTab === 'demo' && (
+            <div className="panel-stack">
+              <section className="panel-stack">
+                <h2 className="panel-group-title">一键演示</h2>
+                {demoCards.filter((card) => card.group !== 'coop').map(renderDemoCard)}
+                {renderDemoCard({
+                  key: 'dual-align', title: '双车动态对准演示', group: 'pair',
+                  desc: '高低差部署，移动中实时 3D 波束跟踪',
+                  disabled: demoPending || demoActive || !sceneData, onClick: () => runDemoAction(),
+                })}
+                {!demoActive && dualAlignDemo?.scene_id === sceneData?.scene_id && dualAlignDemo?.message && (
+                  <small className="muted" role="status">{dualAlignDemo.message}</small>
+                )}
+              </section>
+
+              <section className="panel-stack">
+                <h2 className="panel-group-title">车狗协同</h2>
+                {followAvailable && <div className="step-block">
+                  <div className="form-row" style={{ marginBottom: 0 }}>
+                  <label htmlFor="follow-distance">跟随目标间距</label>
                   <input
+                    id="follow-distance"
                     type="range"
                     min="3.0"
                     max="12.0"
@@ -729,237 +519,361 @@ export default function ControlPanel({
                     {coopTargetDist.toFixed(1)}m
                   </span>
                 </div>
-              </div>
-            </>
-          )}
+                </div>}
+                {demoCards.filter((card) => card.group === 'coop').map(renderDemoCard)}
+              </section>
 
-          {activeTab === 'custom' && (
-            <>
-              {/* Step 1 */}
-              <div className="step-block">
-                <div className="step-head">
-                  <span>
-                    <i className="step-num">1</i>选择执行终端
-                  </span>
-                </div>
-                <div className="btn-grid-2">
-                  {Object.entries(TERMINALS).map(([id, { label }]) => (
-                    <button key={id} className={id === selectedTerminal ? 'active' : ''}
-                      onClick={() => onSelectTerminal(id)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Step 2 */}
-              <div className="step-block">
-                <div className="step-head">
-                  <span>
-                    <i className="step-num">2</i>选择目标点 / 路线
-                  </span>
-                  {draftWaypoints.length > 0 && (
-                    <button style={{ padding: '2px 6px', fontSize: 11 }} onClick={onClearWaypoints}>
-                      清空
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  className={pickMode ? 'active' : ''}
-                  style={{ width: '100%', marginBottom: 8, padding: '7px 10px' }}
-                  onClick={onTogglePickMode}
-                >
-                  {pickMode ? '✓ 地图选点已开启（点击画布加点 · Esc 退出）' : '＋ 开启地图选点模式'}
-                </button>
-
-                <div className="form-row">
-                  <select value={presetWpId} onChange={(e) => setPresetWpId(e.target.value)}>
-                    {(sceneData?.waypoints || []).map((w) => (
-                      <option key={w.point_id} value={w.point_id}>
-                        {w.point_id} · {w.name} ({TERRAIN_LABELS[w.terrain] || w.terrain})
-                      </option>
+              <section className="panel-stack">
+                <h2 className="panel-group-title">自定义任务</h2>
+                <div className="step-block">
+                  <div className="step-head">
+                    <span>
+                      选择执行终端
+                    </span>
+                  </div>
+                  <div className="btn-grid-2">
+                    {Object.entries(TERMINALS).map(([id, { label }]) => (
+                      <button key={id} className={id === selectedTerminal ? 'active' : ''}
+                        onClick={() => onSelectTerminal(id)}>
+                        {label}
+                      </button>
                     ))}
-                  </select>
-                  <button onClick={handleAddPreset}>添加预设点</button>
+                  </div>
                 </div>
 
-                <div className="wp-list" style={{ marginBottom: 0 }}>
-                  {draftWaypoints.length === 0 ? (
-                    <div style={{ color: '#94a3b8', textAlign: 'center', padding: '8px 4px' }}>
-                      尚未添加航点，可开启地图选点或选择预设点
-                    </div>
-                  ) : (
-                    draftWaypoints.map((wp, idx) => (
-                      <div key={`${wp.point_id}_${idx}`} className="wp-row">
-                        <span>
-                          #{idx + 1} <strong>{wp.name || wp.point_id}</strong> ({wp.x.toFixed(1)}, {wp.y.toFixed(1)}, F
-                          {(wp.floor_idx ?? 0) + 1})
-                        </span>
-                        <button
-                          style={{ padding: '1px 5px', fontSize: 10 }}
-                          onClick={() => onRemoveWaypoint(idx)}
-                        >
-                          ×
-                        </button>
+                <div className="step-block">
+                  <div className="step-head">
+                    <span>
+                      选择目标点 / 路线
+                    </span>
+                    {draftWaypoints.length > 0 && (
+                      <button style={{ padding: '2px 6px', fontSize: 11 }} onClick={onClearWaypoints}>
+                        清空
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    className={pickMode ? 'active' : ''}
+                    style={{ width: '100%', marginBottom: 8, padding: '7px 10px' }}
+                    onClick={onTogglePickMode}
+                  >
+                    {pickMode ? '✓ 地图选点已开启（点击画布加点 · Esc 退出）' : '＋ 开启地图选点模式'}
+                  </button>
+
+                  <div className="form-row">
+                    <select value={presetWpId} onChange={(e) => setPresetWpId(e.target.value)}>
+                      {(sceneData?.waypoints || []).map((w) => (
+                        <option key={w.point_id} value={w.point_id}>
+                          {w.point_id} · {w.name} ({TERRAIN_LABELS[w.terrain] || w.terrain})
+                        </option>
+                      ))}
+                    </select>
+                    <button onClick={handleAddPreset}>添加预设点</button>
+                  </div>
+
+                  <div className="wp-list" style={{ marginBottom: 0 }}>
+                    {draftWaypoints.length === 0 ? (
+                      <div style={{ color: '#94a3b8', textAlign: 'center', padding: '8px 4px' }}>
+                        尚未添加航点，可开启地图选点或选择预设点
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Step 3 */}
-              <div className="step-block">
-                <div className="step-head">
-                  <span>
-                    <i className="step-num">3</i>任务模式与下发
-                  </span>
-                </div>
-
-                <div className="form-row">
-                  <label>任务模式</label>
-                  <select value={taskType} onChange={(e) => setTaskType(e.target.value)}>
-                    {taskOptions.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
+                    ) : (
+                      draftWaypoints.map((wp, idx) => (
+                        <div key={`${wp.point_id}_${idx}`} className="wp-row">
+                          <span>
+                            #{idx + 1} <strong>{wp.name || wp.point_id}</strong> ({wp.x.toFixed(1)}, {wp.y.toFixed(1)}, F
+                            {(wp.floor_idx ?? 0) + 1})
+                          </span>
+                          <button
+                            style={{ padding: '1px 5px', fontSize: 10 }}
+                            onClick={() => onRemoveWaypoint(idx)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
 
-                {taskType !== 'AUTO_CHARGE' && (
-                  <>
-                    <button
-                      className="details-toggle"
-                      style={{ marginBottom: showAdvanced ? 6 : 8 }}
-                      onClick={() => setShowAdvanced((v) => !v)}
-                    >
-                      {showAdvanced ? '▼ 收起高级参数' : '▶ 高级参数（停泊秒数 / 升杆 / 姿态，已设默认值）'}
-                    </button>
+                <div className="step-block">
+                  <div className="step-head">
+                    <span>
+                      任务模式与下发
+                    </span>
+                  </div>
 
-                    {showAdvanced && (
-                      <div style={{ marginBottom: 8 }}>
-                        <div className="form-row">
-                          <label>停泊秒数</label>
-                          <input
-                            type="number"
-                            min="0"
-                            max="30"
-                            value={dwellSec}
-                            onChange={(e) => setDwellSec(e.target.value)}
-                          />
-                          {taskType === 'ROUTE_PATROL' && (
-                            <>
-                              <label style={{ minWidth: 36 }}>圈数</label>
+                  <div className="form-row">
+                    <label>任务模式</label>
+                    <select value={taskType} onChange={(e) => setTaskType(e.target.value)}>
+                      {taskOptions.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {taskType !== 'AUTO_CHARGE' && (
+                    <>
+                      <button
+                        className="details-toggle"
+                        style={{ marginBottom: showAdvanced ? 6 : 8 }}
+                        onClick={() => setShowAdvanced((v) => !v)}
+                      >
+                        {showAdvanced ? '▼ 收起高级参数' : '▶ 高级参数（停泊秒数 / 升杆 / 姿态，已设默认值）'}
+                      </button>
+
+                      {showAdvanced && (
+                        <div style={{ marginBottom: 8 }}>
+                          <div className="form-row">
+                            <label>停泊秒数</label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="30"
+                              value={dwellSec}
+                              onChange={(e) => setDwellSec(e.target.value)}
+                            />
+                            {taskType === 'ROUTE_PATROL' && (
+                              <>
+                                <label style={{ minWidth: 36 }}>圈数</label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="10"
+                                  value={loopCount}
+                                  onChange={(e) => setLoopCount(e.target.value)}
+                                />
+                              </>
+                            )}
+                          </div>
+
+                          {isUgv && taskType === 'WAYPOINT_DWELL' && (
+                            <div className="form-row">
+                              <label>升杆高度</label>
                               <input
                                 type="number"
-                                min="1"
-                                max="10"
-                                value={loopCount}
-                                onChange={(e) => setLoopCount(e.target.value)}
+                                step="0.1"
+                                min="0.8"
+                                max="2.5"
+                                value={liftHeight}
+                                onChange={(e) => setLiftHeight(e.target.value)}
                               />
-                            </>
+                              <label style={{ minWidth: 42 }}>云台°</label>
+                              <input
+                                type="number"
+                                step="15"
+                                min="-180"
+                                max="180"
+                                value={gimbalYaw}
+                                onChange={(e) => setGimbalYaw(e.target.value)}
+                              />
+                            </div>
+                          )}
+
+                          {!isUgv && taskType === 'TERRAIN_REACH' && (
+                            <div className="form-row">
+                              <label>到点姿态</label>
+                              <select value={dogPosture} onChange={(e) => setDogPosture(e.target.value)}>
+                                <option value="STAND">站立待命</option>
+                                <option value="CROUCH">匍匐下蹲</option>
+                                <option value="TILT_15">前倾 15°</option>
+                              </select>
+                            </div>
                           )}
                         </div>
+                      )}
+                    </>
+                  )}
 
-                        {isUgv && taskType === 'WAYPOINT_DWELL' && (
-                          <div className="form-row">
-                            <label>升杆高度</label>
-                            <input
-                              type="number"
-                              step="0.1"
-                              min="0.8"
-                              max="2.5"
-                              value={liftHeight}
-                              onChange={(e) => setLiftHeight(e.target.value)}
-                            />
-                            <label style={{ minWidth: 42 }}>云台°</label>
-                            <input
-                              type="number"
-                              step="15"
-                              min="-180"
-                              max="180"
-                              value={gimbalYaw}
-                              onChange={(e) => setGimbalYaw(e.target.value)}
-                            />
-                          </div>
-                        )}
-
-                        {!isUgv && taskType === 'TERRAIN_REACH' && (
-                          <div className="form-row">
-                            <label>到点姿态</label>
-                            <select value={dogPosture} onChange={(e) => setDogPosture(e.target.value)}>
-                              <option value="STAND">站立待命</option>
-                              <option value="CROUCH">匍匐下蹲</option>
-                              <option value="TILT_15">前倾 15°</option>
-                            </select>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
-
-                <button
-                  className="btn-primary"
-                  style={{ width: '100%', padding: '8px 12px', fontSize: 13 }}
-                  disabled={taskType !== 'AUTO_CHARGE' && draftWaypoints.length === 0}
-                  onClick={handleDispatch}
-                >
-                  下发执行（{TERMINALS[selectedTerminal].label}）
-                </button>
-              </div>
-            </>
+                  <button
+                    className="btn-primary action-button"
+                    disabled={taskType !== 'AUTO_CHARGE' && draftWaypoints.length === 0}
+                    onClick={handleDispatch}
+                  >
+                    <strong>下发任务</strong>
+                    <small>执行终端 {selectedTerminal}</small>
+                  </button>
+                </div>
+              </section>
+            </div>
           )}
 
-          {activeTab === 'fault' && (
-            <>
-              <div style={{ fontSize: 11.5, color: '#5a6d85', lineHeight: 1.4 }}>
-                当前测试对象：<strong>{TERMINALS[selectedTerminal].label}</strong>（点击上方状态卡可切换）
-              </div>
-
-              <div className="fault-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 13 }}>临时障碍物阻挡</strong>
-                  <span style={{ fontSize: 11, color: '#64748b' }}>当前障碍：{obstacles?.length || 0} 个</span>
-                </div>
-                <div className="fault-desc">
-                  在行进前方投放临时路障：通道可绕行时自动重规划绕开；完全堵死时安全停障，清除障碍后自动恢复原任务。
-                </div>
-                <div className="btn-grid-2">
-                  <button className="btn-warn" onClick={() => onToggleObstacle(selectedTerminal)}>
-                    投放临时障碍物
+          {activeTab === 'manual' && (
+            <div className="panel-stack">
+              {isUgv && (
+                <div className="step-block">
+                  <div className="step-head" style={{ marginBottom: 6 }}>
+                    <span>{gimbalTerminal} 升降杆与云台</span>
+                    <span
+                      className={`state-pill ${
+                        gimbalTelemetry?.align_state === 'LOCKED'
+                          ? 'CHARGING'
+                          : gimbalTelemetry?.align_state === 'ALIGNING'
+                          ? 'PAUSED'
+                          : ''
+                      }`}
+                    >
+                      {ALIGN_LABELS[gimbalTelemetry?.align_state || 'IDLE']}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#475569', marginBottom: 6 }}>
+                    <span>
+                      实时 Yaw: <strong>{Math.round(gimbalTelemetry?.gimbal_yaw ?? 0)}°</strong>
+                    </span>
+                    <span>
+                      实时 Pitch: <strong>{Math.round(gimbalTelemetry?.gimbal_pitch ?? 0)}°</strong>
+                    </span>
+                  </div>
+                  <div className="form-row" style={{ marginBottom: 5 }}>
+                    <label style={{ minWidth: 50 }}>Yaw°</label>
+                    <input
+                      type="range"
+                      min="-180"
+                      max="180"
+                      step="5"
+                      value={manualYaw}
+                      aria-label="云台方位角"
+                      disabled={pairAuto || pairReserved}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setManualYaw(val);
+                        onControlGimbal?.(gimbalTerminal, { yaw: val });
+                      }}
+                    />
+                    <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 38, textAlign: 'right' }}>
+                      {manualYaw}°
+                    </span>
+                  </div>
+                  <div className="form-row" style={{ marginBottom: 7 }}>
+                    <label style={{ minWidth: 50 }}>Pitch°</label>
+                    <input
+                      type="range"
+                      min="-30"
+                      max="55"
+                      step="5"
+                      value={manualPitch}
+                      aria-label="云台俯仰角"
+                      disabled={pairAuto || pairReserved}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setManualPitch(val);
+                        onControlGimbal?.(gimbalTerminal, { pitch: val });
+                      }}
+                    />
+                    <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 38, textAlign: 'right' }}>
+                      {manualPitch}°
+                    </span>
+                  </div>
+                  <div className="form-row" style={{ marginBottom: 7 }}>
+                    <label htmlFor="manual-lift-height">杆高 m</label>
+                    <input id="manual-lift-height" type="range" min="0.8" max="2.5" step="0.05"
+                      disabled={pairReserved || telemetry?.[gimbalTerminal]?.task_state !== 'IDLE'}
+                      value={manualLift} onChange={(e) => setManualLift(Number(e.target.value))}
+                      onPointerUp={(e) => onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) })}
+                      onKeyUp={(e) => {
+                        if (/^(Arrow|Home|End|Page)/.test(e.key)) {
+                          onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) });
+                        }
+                      }}
+                    />
+                    <span>{manualLift.toFixed(2)} m</span>
+                  </div>
+                  <button className="demo-card" disabled={pairAuto || pairReserved}
+                    onClick={() => {
+                      onFocusTerminal?.(gimbalTerminal);
+                      onControlGimbal?.(gimbalTerminal, { demo_scan: true });
+                    }}>
+                    <strong>云台自检</strong>
+                    <small>测试单车升降杆与云台预设角度到位</small>
                   </button>
-                  <button disabled={!obstacles?.length} onClick={onClearObstacles}>
-                    清除全部障碍
+                </div>
+              )}
+              <section className="step-block">
+                <button
+                  className="details-toggle"
+                  aria-expanded={showTelemetryDetail}
+                  onClick={() => setShowTelemetryDetail((v) => !v)}
+                >
+                  {showTelemetryDetail ? '▼ 收起精确坐标与遥测' : '▶ 查看当前终端精确坐标与速度'}
+                </button>
+
+                {showTelemetryDetail && activeT && (
+                  <div className="kv-grid" style={{ marginTop: 6 }}>
+                    <div className="kv-item">
+                      <span className="kv-label">坐标</span>
+                      <span className="kv-val">
+                        {activeT.pose.x.toFixed(1)}, {activeT.pose.y.toFixed(1)}, {activeT.pose.z.toFixed(1)}
+                      </span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">速度</span>
+                      <span className="kv-val">{activeT.speed_mps.toFixed(2)} m/s</span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">俯仰 / 航向</span>
+                      <span className="kv-val">
+                        {activeT.pose.pitch.toFixed(1)}° / {activeT.pose.yaw.toFixed(0)}°
+                      </span>
+                    </div>
+                    <div className="kv-item">
+                      <span className="kv-label">停泊 / 圈次</span>
+                      <span className="kv-val">
+                        {activeT.dwell_remaining_sec > 0
+                          ? `${activeT.dwell_remaining_sec}s`
+                          : activeT.total_loops > 1
+                          ? `${activeT.current_loop}/${activeT.total_loops}`
+                          : '-'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </section>
+              <section className="panel-stack">
+                <h2 className="panel-group-title">异常测试 · {selectedTerminal}</h2>
+                <div className="fault-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ fontSize: 13 }}>临时障碍物阻挡</strong>
+                    <span style={{ fontSize: 11, color: '#64748b' }}>当前障碍：{obstacles?.length || 0} 个</span>
+                  </div>
+                  <div className="fault-desc">
+                    在行进前方投放临时路障：通道可绕行时自动重规划绕开；完全堵死时安全停障，清除障碍后自动恢复原任务。
+                  </div>
+                  <div className="btn-grid-2">
+                    <button className="btn-warn" onClick={() => onToggleObstacle(selectedTerminal)}>
+                      投放临时障碍物
+                    </button>
+                    <button disabled={!obstacles?.length} onClick={onClearObstacles}>
+                      清除全部障碍
+                    </button>
+                  </div>
+                </div>
+
+                <div className="fault-card">
+                  <strong style={{ fontSize: 13 }}>低电量自动返航（18%）</strong>
+                  <div className="fault-desc">
+                    将当前终端电量骤降至 18%：立即中断当前任务并自主规划路径返回充电桩，充至 100% 后恢复待命。
+                  </div>
+                  <button className="btn-warn" onClick={() => onInjectLowBattery(selectedTerminal)}>
+                    模拟低电量 18% 触发返航
                   </button>
                 </div>
-              </div>
 
-              <div className="fault-card">
-                <strong style={{ fontSize: 13 }}>低电量自动返航（18%）</strong>
-                <div className="fault-desc">
-                  将当前终端电量骤降至 18%：立即中断当前任务并自主规划路径返回充电桩，充至 100% 后恢复待命。
+                <div className="fault-card">
+                  <strong style={{ fontSize: 13 }}>定位丢失异常停机</strong>
+                  <div className="fault-desc">
+                    模拟传感器定位丢失：终端立即停车并进入“异常告警”状态，验证人工接管恢复或取消流程。
+                  </div>
+                  <button className="btn-danger" onClick={() => onInjectLocLoss(selectedTerminal)}>
+                    模拟定位丢失报错
+                  </button>
                 </div>
-                <button className="btn-warn" onClick={() => onInjectLowBattery(selectedTerminal)}>
-                  模拟低电量 18% 触发返航
-                </button>
-              </div>
-
-              <div className="fault-card">
-                <strong style={{ fontSize: 13 }}>定位丢失异常停机</strong>
-                <div className="fault-desc">
-                  模拟传感器定位丢失：终端立即停车并进入“异常告警”状态，验证人工接管恢复或取消流程。
-                </div>
-                <button className="btn-danger" onClick={() => onInjectLocLoss(selectedTerminal)}>
-                  模拟定位丢失报错
-                </button>
-              </div>
-            </>
+              </section>
+            </div>
           )}
         </div>
 
-        {/* 4. Fixed Global Quick Control Bar (Always Accessible) */}
         <div className="panel-footer-bar">
           {coopState?.active && (
             <div className={`coop-strip ${coopState.link_status === 'WARN' ? 'warn' : ''}`}>
@@ -982,29 +896,43 @@ export default function ControlPanel({
             </div>
           )}
 
-          {activeT?.task_state === 'ERROR' && (
-            <button
-              className="btn-ok"
-              style={{ width: '100%', padding: '7px' }}
-              onClick={() => onSendCommand(selectedTerminal, 'RECOVER')}
-            >
-              人工接管 · 清除异常并恢复待命
-            </button>
+          {demoActive && (
+            <div className="panel-action-row">
+              <span role="status">{dualAlignDemo.message}</span>
+              <button type="button" disabled={demoPending}
+                onClick={() => runDemoAction(dualAlignDemo.demo_id)}>取消演示</button>
+            </div>
           )}
 
-          <div className="btn-grid">
-            <button
-              onClick={() =>
-                onSendCommand(selectedTerminal, activeT?.task_state === 'PAUSED' ? 'RESUME' : 'PAUSE')
-              }
-            >
-              {activeT?.task_state === 'PAUSED' ? '继续' : '暂停'}
-            </button>
-            <button onClick={() => onSendCommand(selectedTerminal, 'CANCEL')}>取消任务</button>
-            <button className="btn-ok" onClick={() => onSendCommand(selectedTerminal, 'RETURN_CHARGE')}>
-              返航充电
-            </button>
-          </div>
+          {collecting && (
+            <div className="panel-action-row">
+              <span>双车采集 · {RUN_STATES[collection.phase]}</span>
+              <button type="submit" name="cancel" form="collection-controls">取消采集</button>
+            </div>
+          )}
+
+          {commandTerminal && (
+            <div className="panel-action-row">
+              <span>{commandTerminal} · {STATE_LABELS[commandState]}</span>
+              {commandState === 'ERROR' && (
+                <button className="btn-ok" onClick={() => onSendCommand(commandTerminal, 'RECOVER')}>恢复待命</button>
+              )}
+            </div>
+          )}
+
+          {(commandTerminal || canChargeSelected) && (
+            <div className={commandTerminal ? 'btn-grid' : 'panel-action-row idle-actions'}>
+              {commandTerminal && <>
+                <button onClick={() => onSendCommand(commandTerminal, commandState === 'PAUSED' ? 'RESUME' : 'PAUSE')}>
+                  {commandState === 'PAUSED' ? '继续' : '暂停'}
+                </button>
+                <button onClick={() => onSendCommand(commandTerminal, 'CANCEL')}>取消任务</button>
+              </>}
+              <button className="btn-ok" onClick={() => onSendCommand(commandTerminal || selectedTerminal, 'RETURN_CHARGE')}>
+                返航充电
+              </button>
+            </div>
+          )}
         </div>
       </aside>
     </div>

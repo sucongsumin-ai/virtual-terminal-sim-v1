@@ -73,6 +73,15 @@ vts-v1/
 
 ## 快速启动
 
+### 双平台联动启停（Windows）
+
+将便携版上位调度平台放在 `vts-v1` 的同级目录。
+
+- 双击 `Start-Platforms.cmd`，启动上位平台（8791）、本地 MQTT（18883）和仿真平台（8000）。脚本等待三个虚拟终端在上位平台上线。
+- 双击 `Stop-Platforms.cmd` 关闭联动实例。上位平台先收尾，仿真在此期间保持连接。
+- 上位平台在其他位置时，可运行 `.\platforms.ps1 Start -UpperRoot "D:\你的上位平台目录"`。运行日志在 `runtime/linked-platforms/`。
+- 从旧入口切换时，先用原入口关闭已有进程。`desktop-control.ps1` 仍可独立启停仿真。
+
 ### 方式 1：Windows 一键单端口启动（推荐）
 环境要求：Python 3.10+、Node.js 18+。
 ```powershell

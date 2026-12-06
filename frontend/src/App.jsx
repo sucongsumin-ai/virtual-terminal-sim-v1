@@ -15,6 +15,7 @@ export default function App() {
   const [coopState, setCoopState] = useState(null);
   const [alignment, setAlignment] = useState(null);
   const [collection, setCollection] = useState(null);
+  const [dualAlignDemo, setDualAlignDemo] = useState(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
@@ -85,6 +86,7 @@ export default function App() {
           setCoopState(stateRes.coop_state || null);
           setAlignment(stateRes.pair_alignment ?? null);
           setCollection(stateRes.collection ?? null);
+          setDualAlignDemo(stateRes.dual_align_demo ?? null);
           setObstacles(stateRes.obstacles || []);
           setSpeedMultiplier(stateRes.speed_multiplier || 1);
         }
@@ -102,6 +104,7 @@ export default function App() {
           if (msg.coop_state) setCoopState(msg.coop_state);
           setAlignment(msg.pair_alignment ?? null);
           setCollection(msg.collection ?? null);
+          setDualAlignDemo(msg.dual_align_demo ?? null);
           setObstacles(msg.obstacles || []);
           setSpeedMultiplier(msg.speed_multiplier || 1);
           if (msg.events?.length) appendEvents(msg.events);
@@ -243,6 +246,21 @@ export default function App() {
     }
   };
 
+  const handleDualAlignDemo = async (demoId) => {
+    try {
+      const result = demoId
+        ? await api.cancelDualAlignDemo(demoId)
+        : await api.startDualAlignDemo(sceneData.scene_id);
+      if (result.scene_id === currentSceneIdRef.current) {
+        setDualAlignDemo((current) =>
+          current?.demo_id === result.demo_id && current.elapsed_s > result.elapsed_s ? current : result);
+        if (!demoId) setFocusRequest({ terminalId: 'ugv_01', ts: Date.now() });
+      }
+    } catch (err) {
+      showBanner(err.message);
+    }
+  };
+
   const handleControlGimbal = async (terminalId, payload) => {
     try {
       await api.controlGimbal(terminalId, payload);
@@ -333,6 +351,8 @@ export default function App() {
           alignment={alignment}
           onToggleAlignment={handleAlignmentToggle}
           collection={collection}
+          dualAlignDemo={dualAlignDemo}
+          onDualAlignDemo={handleDualAlignDemo}
           onCollectionUpdate={setCollection}
           onCollectionResync={async (reason) => {
             showBanner(`状态已过期：${reason}`, 'warn');

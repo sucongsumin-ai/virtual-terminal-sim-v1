@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { applyBoxFinish } from './sceneMaterials';
+import { addCorridorDetails, isCorridorDetail } from './corridorArchitecture';
 
 const TERRAIN_COLORS_2D = {
   FLAT_ROAD: 0xe6e8e3,
@@ -31,102 +33,27 @@ const ZONE_Y_BIAS = {
   CHARGING_ZONE: 0.012,
 };
 
-// Global cache for procedural Canvas sources (prevents redundant canvas draws across scene switches)
-const TILE_CANVAS_CACHE = new Map();
-
-function getSurfaceCanvas(terrain) {
-  if (TILE_CANVAS_CACHE.has(terrain)) {
-    return TILE_CANVAS_CACHE.get(terrain);
-  }
-  const tile = document.createElement('canvas');
-  tile.width = tile.height = 256;
-  const ctx = tile.getContext('2d');
-  ctx.fillStyle = '#f8f8f6';
-  ctx.fillRect(0, 0, 256, 256);
-
-  let seed = 6143 + terrain.length * 97;
-  const next = () => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-
-  if (terrain === 'GRASS_GRAVEL') {
-    for (let i = 0; i < 2400; i++) {
-      const light = next() > 0.56;
-      ctx.fillStyle = light ? 'rgba(255,255,255,0.22)' : 'rgba(55,82,42,0.16)';
-      ctx.fillRect(next() * 256, next() * 256, 2, 3 + next() * 3);
-    }
-  } else {
-    for (let i = 0; i < 900; i++) {
-      const light = next() > 0.55;
-      ctx.fillStyle = light ? 'rgba(255,255,255,0.35)' : 'rgba(70,76,82,0.08)';
-      ctx.fillRect(next() * 256, next() * 256, 2, 2);
-    }
-  }
-
-  if (terrain === 'FLAT_ROAD') {
-    // Crisp architectural warm-gray floor tile grid (2x2 tiles per repeat)
-    ctx.strokeStyle = 'rgba(92, 102, 112, 0.22)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, 254, 254);
-    ctx.beginPath();
-    ctx.moveTo(128, 0);
-    ctx.lineTo(128, 256);
-    ctx.moveTo(0, 128);
-    ctx.lineTo(256, 128);
-    ctx.stroke();
-  } else if (terrain === 'CHARGING_ZONE') {
-    ctx.strokeStyle = 'rgba(22, 101, 52, 0.35)';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(8, 8, 240, 240);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.lineWidth = 3;
-    ctx.setLineDash([14, 10]);
-    ctx.strokeRect(20, 20, 216, 216);
-    ctx.setLineDash([]);
-  } else if (terrain === 'RAMP') {
-    ctx.fillStyle = 'rgba(38, 56, 74, 0.24)';
-    for (let y = 0; y < 256; y += 24) {
-      ctx.fillRect(0, y, 256, 4);
-    }
-  } else if (terrain === 'NARROW_PASS') {
-    ctx.strokeStyle = 'rgba(88, 54, 116, 0.22)';
-    ctx.lineWidth = 8;
-    for (let i = -256; i < 512; i += 44) {
-      ctx.beginPath();
-      ctx.moveTo(i, 0);
-      ctx.lineTo(i + 256, 256);
-      ctx.stroke();
-    }
-  }
-
-  TILE_CANVAS_CACHE.set(terrain, tile);
-  return tile;
+function mapColor(mesh, color) {
+  mesh.userData.surfaceMaterial = mesh.material;
+  mesh.userData.planMaterial = new THREE.MeshBasicMaterial({
+    color, toneMapped: false, transparent: mesh.material.transparent, opacity: mesh.material.opacity,
+  });
 }
 
-function applySurface(mesh, terrain, offsetOrder = 0, customColor = null) {
-  const { width, depth } = mesh.geometry.parameters;
-  const canvas = getSurfaceCanvas(terrain);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-  const tileMeters = terrain === 'FLAT_ROAD' ? 2.4 : 2.0;
-  texture.repeat.set(Math.max(1, width / tileMeters), Math.max(1, depth / tileMeters));
-  texture.anisotropy = 8;
-
-  const baseMat = mesh.material;
-  const topMat = baseMat.clone();
-  topMat.color.setHex(customColor ?? SURFACE_COLORS_3D[terrain] ?? 0xeae8e1);
-  topMat.map = texture;
-  topMat.roughness = terrain === 'GRASS_GRAVEL' ? 0.92 : 0.72;
-  topMat.metalness = 0.04;
-  topMat.polygonOffset = true;
-  topMat.polygonOffsetFactor = -1;
-  topMat.polygonOffsetUnits = -offsetOrder;
-
-  const sides = Array(6).fill(baseMat);
-  sides[2] = topMat;
-  mesh.material = sides;
+function resizeHeight(mesh, height, base) {
+  const scale = height / mesh.geometry.parameters.height;
+  mesh.scale.y = scale;
+  mesh.position.y = base + height / 2;
+  const meters = mesh.userData.tileMeters;
+  if (!meters) return;
+  // Only the four vertical faces change height. Keep their texture at the same physical scale.
+  const uv = mesh.geometry.attributes.uv;
+  for (const face of [0, 1, 4, 5]) {
+    const first = face * 4;
+    uv.setY(first, height / meters);
+    uv.setY(first + 1, height / meters);
+  }
+  uv.needsUpdate = true;
 }
 
 function makeLabelSprite(text, bgColor = 'rgba(24, 38, 56, 0.86)', textColor = '#ffffff') {
@@ -170,14 +97,15 @@ function addBoxWithEdges(parent, w, h, d, color, opacity = 1.0, edgeColor = 0x7b
     edges,
     new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: opacity * 0.38 })
   );
+  line.userData.planEdge = true;
   mesh.add(line);
   parent.add(mesh);
   return mesh;
 }
 
-function buildSlopedRamp(zone, parent, is2D) {
+function buildSlopedRamp(zone, parent, finish) {
   const { x, y, w, h, z_start = 0, z_end = 0, slope_axis } = zone;
-  const color = is2D ? TERRAIN_COLORS_2D.RAMP : SURFACE_COLORS_3D.RAMP;
+  const color = SURFACE_COLORS_3D.RAMP;
   const cx = x + w / 2;
   const cy = y + h / 2;
   const dz = z_end - z_start;
@@ -199,33 +127,25 @@ function buildSlopedRamp(zone, parent, is2D) {
     mesh.rotation.x = angle;
   }
 
-  if (!is2D) {
-    applySurface(mesh, 'RAMP', 4);
-    const { width, depth } = mesh.geometry.parameters;
-    for (const side of [-1, 1]) {
-      const strip = addBoxWithEdges(
-        mesh,
-        alongX ? width : 0.055,
-        0.01,
-        alongX ? 0.055 : depth,
-        0xf8fafc,
-        1,
-        0xcbd5e1
-      );
-      strip.position.set(
-        alongX ? 0 : side * (width / 2 - 0.16),
-        0.085,
-        alongX ? side * (depth / 2 - 0.16) : 0
-      );
-    }
+  applyBoxFinish(mesh, finish);
+  mapColor(mesh, TERRAIN_COLORS_2D.RAMP);
+  const { width, depth } = mesh.geometry.parameters;
+  for (const side of [-1, 1]) {
+    const strip = addBoxWithEdges(
+      mesh, alongX ? width : 0.055, 0.01, alongX ? 0.055 : depth, 0xf8fafc, 1, 0xcbd5e1
+    );
+    strip.userData.detail = true;
+    strip.position.set(
+      alongX ? 0 : side * (width / 2 - 0.16), 0.085, alongX ? side * (depth / 2 - 0.16) : 0
+    );
   }
 }
 
-function buildStairs(zone, parent, is2D) {
+function buildStairs(zone, parent, finish) {
   const { x, y, w, h, z_start = 0, z_end = 0, slope_axis, steps = 10 } = zone;
   const count = Math.max(2, steps);
   const dz = (z_end - z_start) / count;
-  const stepColor = is2D ? TERRAIN_COLORS_2D.STAIRS : SURFACE_COLORS_3D.STAIRS;
+  const stepColor = SURFACE_COLORS_3D.STAIRS;
   const alongX = slope_axis === 'x' || slope_axis === '-x';
   const sign = slope_axis.startsWith('-') ? -1 : 1;
 
@@ -241,26 +161,50 @@ function buildStairs(zone, parent, is2D) {
       zTop - stepThick / 2,
       y + h / 2 + (alongX ? 0 : offset * depth)
     );
-    if (!is2D) {
-      applySurface(mesh, 'STAIRS', 3, stepColor);
-      // High-visibility stair nosing strip on each tread edge
-      const lip = addBoxWithEdges(
-        mesh,
-        alongX ? 0.055 : width - 0.04,
-        0.012,
-        alongX ? depth - 0.04 : 0.055,
-        0xf5c563,
-        1,
-        0xc89535
-      );
-      const downhill = -sign * Math.sign(dz);
-      lip.position.set(
-        alongX ? downhill * (width / 2 - 0.032) : 0,
-        stepThick / 2 + 0.006,
-        alongX ? 0 : downhill * (depth / 2 - 0.032)
-      );
-    }
+    applyBoxFinish(mesh, finish);
+    mapColor(mesh, TERRAIN_COLORS_2D.STAIRS);
+    const lip = addBoxWithEdges(
+      mesh, alongX ? 0.055 : width - 0.04, 0.012, alongX ? depth - 0.04 : 0.055, 0xf5c563, 1, 0xc89535
+    );
+    lip.userData.detail = true;
+    const downhill = -sign * Math.sign(dz);
+    lip.position.set(
+      alongX ? downhill * (width / 2 - 0.032) : 0,
+      stepThick / 2 + 0.006,
+      alongX ? 0 : downhill * (depth / 2 - 0.032)
+    );
   }
+}
+
+function addCeilingFixtures(zone, floor, floorHeight) {
+  const group = new THREE.Group();
+  group.userData.fullHeight = true;
+  floor.add(group);
+  const top = (zone.z_start ?? 0) + floorHeight - 0.16;
+  const ceiling = new THREE.Mesh(
+    new THREE.PlaneGeometry(zone.w + 0.22, zone.h + 0.36),
+    new THREE.MeshStandardMaterial({ color: 0xcec9bd, roughness: 0.86 })
+  );
+  ceiling.rotation.x = Math.PI / 2;
+  ceiling.position.set(zone.x + zone.w / 2, top, zone.y + zone.h / 2);
+  group.add(ceiling);
+
+  const count = Math.ceil(zone.w / 6.5);
+  const housing = new THREE.InstancedMesh(new THREE.BoxGeometry(1.24, 0.085, 0.32),
+    new THREE.MeshStandardMaterial({ color: 0x56616a, metalness: 0.35 }), count);
+  const panels = new THREE.InstancedMesh(new THREE.BoxGeometry(1.14, 0.025, 0.24),
+    new THREE.MeshStandardMaterial({ color: 0xfff5dd, emissive: 0xffedc4, emissiveIntensity: 1.6 }), count);
+  const matrix = new THREE.Matrix4();
+  for (let i = 0; i < count; i++) {
+    const x = zone.x + zone.w * (i + 0.5) / count;
+    const y = zone.y + zone.h / 2;
+    housing.setMatrixAt(i, matrix.makeTranslation(x, top - 0.04, y));
+    panels.setMatrixAt(i, matrix.makeTranslation(x, top - 0.09, y));
+    const light = new THREE.PointLight(0xffefd3, 11, 8);
+    light.position.set(x, top - 0.19, y);
+    group.add(light);
+  }
+  group.add(housing, panels);
 }
 
 export function disposeGroup(group) {
@@ -268,11 +212,13 @@ export function disposeGroup(group) {
     const child = group.children[0];
     group.remove(child);
     child.traverse((obj) => {
+      if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const mats = new Set([obj.material, obj.userData.surfaceMaterial, obj.userData.planMaterial].flat());
         for (const m of mats) {
-          if (m.map) m.map.dispose();
+          if (!m) continue;
+          if (m.map && !m.map.userData.sceneShared) m.map.dispose();
           m.dispose();
         }
       }
@@ -280,10 +226,13 @@ export function disposeGroup(group) {
   }
 }
 
-export function buildSceneGroup(sceneJson, options = {}) {
-  const is2D = typeof options === 'boolean' ? options : Boolean(options.is2D);
-  const cutaway = typeof options === 'boolean' ? false : options.cutaway !== false;
-
+export function buildSceneGroup(sceneJson, textures) {
+  const profiles = [];
+  const isCampus = sceneJson.scene_id === 'campus_mixed';
+  const isCorridor = sceneJson.scene_id === 'corridor_lab' && Boolean(sceneJson.architecture);
+  const isStairwell = sceneJson.scene_id === 'stairwell_2f';
+  const standardFloorH = isStairwell ? 3.6 : 3.0;
+  const lightZoneIds = new Set(['main_corridor', 'f1_corridor', 'f2_corridor']);
   const root = new THREE.Group();
   root.name = 'SceneRoot';
 
@@ -304,53 +253,57 @@ export function buildSceneGroup(sceneJson, options = {}) {
   const grid = new THREE.GridHelper(maxDim + 10, Math.ceil((maxDim + 10) / 2), 0xb8c5d1, 0xdce4ec);
   grid.position.set(sceneJson.width / 2, -0.06, sceneJson.height / 2);
   grid.material.transparent = true;
-  grid.material.opacity = is2D ? 0.72 : 0.34;
-  grid.userData.mapOverlay = true;
+  grid.material.opacity = 0.72;
+  grid.userData.planEdge = true;
   root.add(grid);
 
   // Zones with explicit elevation layering to eliminate all Z-fighting
   for (const [index, zone] of (sceneJson.zones || []).entries()) {
+    if (zone.render === false) continue;
     const fIdx = zone.floor_idx ?? 0;
     const fg = getFloorGroup(fIdx);
     const { x, y, w, h, z_start = 0, z_end = 0, slope_axis, steps = 0 } = zone;
 
     if (zone.terrain === 'STAIRS' && steps > 0 && slope_axis) {
-      buildStairs(zone, fg, is2D);
+      buildStairs(zone, fg, textures.concrete);
       continue;
     }
     if (slope_axis && Math.abs(z_end - z_start) > 0.05) {
-      buildSlopedRamp(zone, fg, is2D);
+      buildSlopedRamp(zone, fg, textures.concrete);
       continue;
     }
 
-    const isUpperFloor = fIdx > 0;
-    const opacity = isUpperFloor && !is2D ? 0.88 : 1.0;
     const slabH = 0.16;
-    const color = is2D
-      ? TERRAIN_COLORS_2D[zone.terrain] || 0xe6e8e3
-      : SURFACE_COLORS_3D[zone.terrain] || 0xeae8e1;
+    const outdoor = isCampus || zone.id?.startsWith('outdoor_');
+    const color = isCorridor && zone.terrain === 'OBSTACLE' ? 0xb9b5ac : zone.terrain === 'FLAT_ROAD'
+      ? (outdoor ? 0xb9bec0 : 0xc6c7c4)
+      : SURFACE_COLORS_3D[zone.terrain] ?? 0xc6c7c4;
     const yBias = (ZONE_Y_BIAS[zone.terrain] ?? 0) + index * 0.0006;
-
-    const mesh = addBoxWithEdges(fg, w, slabH, h, color, opacity, 0xa8b4bf);
+    const mesh = addBoxWithEdges(fg, w, slabH, h, color, 1, 0xa8b4bf);
+    mesh.name = zone.id ?? zone.terrain;
     mesh.position.set(x + w / 2, z_start - slabH / 2 + yBias, y + h / 2);
     mesh.castShadow = false;
-
-    if (!is2D) {
-      const surfaceColor =
-        zone.id === 'indoor_hall'
-          ? 0xf0ede5
-          : zone.id?.startsWith('road_')
-          ? 0xcbd2d9
-          : SURFACE_COLORS_3D[zone.terrain];
-      applySurface(mesh, zone.terrain, index + 2, surfaceColor);
+    const finish = zone.terrain === 'GRASS_GRAVEL' ? textures.grass
+      : outdoor || zone.terrain === 'STAIRS' ? textures.concrete : textures.terrazzo;
+    applyBoxFinish(mesh, finish, isCorridor ? zone : undefined);
+    mesh.material.polygonOffset = true;
+    mesh.material.polygonOffsetFactor = -1;
+    mesh.material.polygonOffsetUnits = -(index + 1);
+    mapColor(mesh, TERRAIN_COLORS_2D[zone.terrain] ?? 0xe6e8e3);
+    if (fIdx > 0) {
+      const surface = mesh.material;
+      profiles.push((_plan, cut) => {
+        if (surface.transparent === cut) return;
+        surface.transparent = cut;
+        surface.opacity = cut ? 0.88 : 1;
+        surface.needsUpdate = true;
+      });
     }
+    if (!isCorridor && lightZoneIds.has(zone.id)) addCeilingFixtures(zone, fg, standardFloorH);
   }
 
-  // Architectural structures with calibrated real-scale heights (3.0m standard / 3.6m stairwell_2f)
-  const isStairwell = sceneJson.scene_id === 'stairwell_2f';
-  const standardFloorH = isStairwell ? 3.6 : 3.0;
-
   for (const st of sceneJson.structures || []) {
+    if (isCorridor && isCorridorDetail(st.type)) continue;
     const fIdx = st.floor_idx ?? 0;
     const fg = getFloorGroup(fIdx);
     const { x, y, w, h, z = 0, height_z = standardFloorH, type } = st;
@@ -369,89 +322,119 @@ export function buildSceneGroup(sceneJson, options = {}) {
       realH = Math.min(2.45, standardFloorH - 0.5);
     }
 
-    const effH =
-      !is2D && cutaway
-        ? type === 'building'
-          ? Math.min(realH, 2.2)
-          : type === 'wall' || type === 'glass_door' || type === 'pillar'
-          ? Math.min(realH, 1.2)
-          : realH
-        : realH;
-
+    const cutHeight = Math.min(realH, type === 'building' ? 2.2 : 1.2);
     if (type === 'wall') {
-      const baseH = is2D ? 0 : Math.min(0.14, effH * 0.15);
-      const capH = is2D ? 0 : Math.min(0.08, effH * 0.12);
-      const midH = Math.max(0.05, effH - baseH - capH);
-      const wallBody = addBoxWithEdges(fg, w, midH, h, 0xf3f2ee, 1, 0xb0bac4);
-      wallBody.position.set(cx, z + baseH + midH / 2, cy);
-      if (baseH > 0) {
-        addBoxWithEdges(fg, w + 0.02, baseH, h + 0.02, 0x7e8d9c, 1, 0x62707e).position.set(
-          cx,
-          z + baseH / 2,
-          cy
-        );
+      if (isCorridor && z >= 1.2) {
+        const lintel = addBoxWithEdges(fg, w, realH, h, 0xe8e1d7);
+        lintel.position.set(cx, z + realH / 2, cy);
+        lintel.userData.fullHeight = true;
+        applyBoxFinish(lintel, textures.paint);
+        continue;
       }
-      if (capH > 0) {
-        // Distinct darker architectural section cap when cutaway is active
-        const capColor = cutaway ? 0x64748b : 0xd5dce3;
-        addBoxWithEdges(fg, w + 0.01, capH, h + 0.01, capColor, 1, 0x475569).position.set(
-          cx,
-          z + effH - capH / 2,
-          cy
-        );
-      }
+      const baseH = Math.min(isCorridor ? 0.12 : 0.13, cutHeight * 0.15);
+      const capH = Math.min(0.045, cutHeight * 0.12);
+      const wall = addBoxWithEdges(fg, w, realH, h, 0xe8e1d7, 1, 0x8897a3);
+      const base = addBoxWithEdges(fg, w + 0.014, baseH, h + 0.014, 0x515c61);
+      const cap = addBoxWithEdges(fg, w, capH, h, 0x909b9f);
+      wall.position.set(cx, z + realH / 2, cy);
+      base.position.set(cx, z + baseH / 2, cy);
+      cap.position.set(cx, z + cutHeight - capH / 2, cy);
+      applyBoxFinish(wall, textures.paint);
+      applyBoxFinish(base, textures.metal);
+      mapColor(wall, 0xf3f2ee);
+      cap.userData.detail = base.userData.detail = true;
+      profiles.push((plan, cut) => {
+        cap.visible = cut;
+        const height = cut ? cutHeight - capH : realH;
+        resizeHeight(wall, height - (plan ? 0 : baseH), z + (plan ? 0 : baseH));
+      });
     } else if (type === 'glass_door') {
-      const glass = addBoxWithEdges(fg, w, effH, h, 0x7dd3fc, 0.24, 0x0284c7);
-      glass.position.set(cx, z + effH / 2, cy);
-      if (!is2D) {
-        const alongX = w > h;
-        const trim = 0.08;
-        for (const side of [-1, 1]) {
-          const offset = (side * ((alongX ? w : h) - trim)) / 2;
-          addBoxWithEdges(fg, alongX ? trim : w + 0.03, effH, alongX ? h + 0.03 : trim, 0x5c7082)
-            .position.set(cx + (alongX ? offset : 0), z + effH / 2, cy + (alongX ? 0 : offset));
-        }
-        addBoxWithEdges(fg, w + 0.02, trim, h + 0.02, 0x5c7082).position.set(cx, z + effH - trim / 2, cy);
-      }
-    } else if (type === 'pillar') {
-      const m = addBoxWithEdges(fg, w, effH, h, 0xd8dee6, 1.0, 0x64748b);
-      m.position.set(cx, z + effH / 2, cy);
-      if (!is2D) {
-        addBoxWithEdges(fg, w + 0.05, 0.18, h + 0.05, 0x475569, 1.0, 0x334155).position.set(
-          cx,
-          z + 0.09,
-          cy
-        );
-      }
-    } else if (type === 'building') {
-      const m = addBoxWithEdges(fg, w, effH, h, 0xe4ebf3, 0.96, 0x64748b);
-      m.position.set(cx, z + effH / 2, cy);
-      if (!is2D) {
-        addBoxWithEdges(fg, w + 0.14, 0.12, h + 0.14, 0x7c8ea1, 1.0, 0x475569).position.set(
-          cx,
-          z + effH + 0.06,
-          cy
-        );
-      }
-    } else if (type === 'curb') {
-      const m = addBoxWithEdges(fg, w, effH, h, 0xa8b3be, 1.0, 0x64748b);
-      m.position.set(cx, z + effH / 2, cy);
-    } else if (type === 'railing') {
-      const m = addBoxWithEdges(fg, w, Math.min(effH, 0.85), h, 0x64748b, 0.45, 0x334155);
-      m.position.set(cx, z + Math.min(effH, 0.85) / 2, cy);
+      const alongX = w > h;
+      const trim = Math.min(0.085, Math.max(w, h) / 5, cutHeight / 4);
+      const glass = addBoxWithEdges(fg, w, realH, h, 0x99c7da, 0.62, 0x297b9e);
+      glass.name = 'GlassDoor';
+      glass.material.dispose();
+      glass.material = new THREE.MeshPhysicalMaterial({
+        color: 0xa9d0de, metalness: 0.06, roughness: 0.2, clearcoat: 0.65,
+        clearcoatRoughness: 0.2, transparent: true, opacity: 0.43, depthWrite: false,
+      });
+      glass.position.set(cx, z + realH / 2, cy);
+      glass.receiveShadow = false;
+      applyBoxFinish(glass, textures.glass);
+      mapColor(glass, 0x91c4dc);
+      const jambs = [-1, 1].map((side) => {
+        const offset = side * ((alongX ? w : h) - trim) / 2;
+        const jamb = addBoxWithEdges(fg, alongX ? trim : w + 0.03, realH, alongX ? h + 0.03 : trim, 0x60717c);
+        jamb.position.set(cx + (alongX ? offset : 0), z + realH / 2, cy + (alongX ? 0 : offset));
+        jamb.material.metalness = 0.64;
+        applyBoxFinish(jamb, textures.metal);
+        jamb.userData.detail = true;
+        return jamb;
+      });
+      const lintel = addBoxWithEdges(fg, w + 0.02, trim, h + 0.02, 0x61727c);
+      lintel.position.set(cx, z + realH - trim / 2, cy);
+      lintel.material.metalness = 0.64;
+      lintel.userData.detail = true;
+      applyBoxFinish(lintel, textures.metal);
+      profiles.push((plan, cut) => {
+        const height = cut ? cutHeight : realH;
+        resizeHeight(glass, height, z);
+        glass.scale[alongX ? 'z' : 'x'] = plan ? 1 : 0.24;
+        for (const jamb of jambs) resizeHeight(jamb, height, z);
+        lintel.position.y = z + height - trim / 2;
+      });
+    } else if (type === 'pillar' || type === 'building') {
+      const building = type === 'building';
+      const body = addBoxWithEdges(fg, w, realH, h, building ? 0xd5d9db : 0xd3d9d9);
+      body.position.set(cx, z + realH / 2, cy);
+      applyBoxFinish(body, building ? textures.concrete : textures.paint);
+      mapColor(body, building ? 0xe4ebf3 : 0xd8dee6);
+      const trimWidth = building ? 0.14 : 0.05;
+      const trim = addBoxWithEdges(fg, w + trimWidth, 0.12, h + trimWidth, 0x667783);
+      trim.userData.detail = true;
+      trim.position.set(cx, z + 0.06, cy);
+      applyBoxFinish(trim, textures.metal);
+      profiles.push((plan, cut) => {
+        const height = cut ? cutHeight : realH;
+        resizeHeight(body, height, z);
+        if (building) trim.position.y = z + height + 0.06;
+      });
+    } else if (type === 'curb' || type === 'railing') {
+      const railing = type === 'railing';
+      const height = railing ? Math.min(realH, 0.85) : realH;
+      const mesh = addBoxWithEdges(fg, w, height, h, railing ? 0x64748b : 0xa8b3be, railing ? 0.45 : 1);
+      mesh.position.set(cx, z + height / 2, cy);
+      applyBoxFinish(mesh, railing ? textures.metal : textures.concrete);
     } else if (type === 'charging_pile') {
-      const m = addBoxWithEdges(fg, w, height_z, h, 0x1e293b, 1.0, 0x0f172a);
-      m.position.set(cx, z + height_z / 2, cy);
-      const panel = addBoxWithEdges(fg, w + 0.04, height_z * 0.55, h * 0.72, 0x16a34a, 1.0, 0x15803d);
-      panel.position.set(cx, z + height_z * 0.55, cy);
+      // 1:1 AgileX UMR Charging Dock (STEP: 0.405 x 0.310 x 0.378 m body + 0.033 m contacts, 2.0 x 1.5 m clear pad)
+      const pileL = 0.405;
+      const pileW = 0.31;
+      const pileH = 0.378;
+      if (!isCorridor) {
+        const pad = addBoxWithEdges(fg, 2.0, 0.012, 1.5, 0xdbe5de, 0.85, 0x64748b);
+        pad.position.set(cx + 0.55, z + 0.006, cy);
+        pad.castShadow = false;
+      }
+
+      const body = addBoxWithEdges(fg, pileL, pileH, pileW, 0x1e293b, 1.0, 0x0f172a);
+      body.position.set(cx, z + pileH / 2, cy);
+      body.name = 'ChargingDock';
+      const frontPanel = addBoxWithEdges(fg, 0.024, pileH * 0.62, pileW * 0.72, 0x16a34a, 1.0, 0x15803d);
+      frontPanel.position.set(cx + pileL / 2 + 0.008, z + pileH * 0.52, cy);
+      for (const cz of [-0.065, 0.065]) {
+        const probe = addBoxWithEdges(fg, 0.045, 0.036, 0.032, 0xcbd5e1, 1.0, 0x475569);
+        probe.position.set(cx + pileL / 2 + 0.022, z + 0.175, cy + cz);
+      }
       const beacon = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.72, 0.14, h * 0.72),
+        new THREE.BoxGeometry(pileL * 0.42, 0.026, pileW * 0.42),
         new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 0.75 })
       );
-      beacon.position.set(cx, z + height_z + 0.08, cy);
+      beacon.position.set(cx, z + pileH + 0.014, cy);
       fg.add(beacon);
     }
   }
+
+  if (isCorridor) addCorridorDetails(sceneJson, getFloorGroup(0), addBoxWithEdges);
 
   // Preset waypoints markers
   for (const wp of sceneJson.waypoints || []) {
@@ -476,11 +459,28 @@ export function buildSceneGroup(sceneJson, options = {}) {
     fg.add(lbl);
   }
 
-  return { root, floorGroups };
+  function setView(mode, cutaway) {
+    const plan = mode === '2D';
+    const cut = mode === '3D' && cutaway;
+    root.traverse((obj) => {
+      if (obj.userData.planEdge) obj.visible = plan;
+      if (obj.userData.detail) obj.visible = !plan;
+      if (obj.userData.fullHeight) obj.visible = !plan && !cut;
+      if (obj.userData.planOnly) obj.visible = plan;
+      if (obj.userData.mapOverlay) obj.visible = mode !== 'FPV';
+      if (isCorridor && obj.isSprite && obj.userData.mapOverlay) obj.material.depthTest = !plan && !cut;
+      if (obj.userData.planMaterial) {
+        obj.material = plan ? obj.userData.planMaterial : obj.userData.surfaceMaterial;
+      }
+    });
+    for (const profile of profiles) profile(plan, cut);
+  }
+  return { root, floorGroups, setView };
 }
 
 export function buildObstacleMesh(obs) {
   const group = new THREE.Group();
+  group.userData.floorIdx = obs.floor_idx;
   const h = 1.05;
   const body = addBoxWithEdges(group, obs.w, h, obs.h, 0xf59e0b, 0.96, 0x1e293b);
   body.position.set(obs.x, (obs.z || 0) + h / 2, obs.y);

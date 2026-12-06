@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from math import hypot, remainder
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from backend.adapter.platform_v2_mqtt import PlatformV2Config, PlatformV2MultiNo
 from backend import main
 from backend.engine.dual_collect import CollectRequest
 from backend.engine.simulator import SimulationEngine
-from backend.models import CommandRequest, CommandType, CoopTaskRequest, CoopType, TaskRequest, TaskType, WaypointInput
+from backend.models import CommandRequest, CommandType, CoopTaskRequest, CoopType, TaskRequest, TaskState, TaskType, WaypointInput
 from backend.run_history import RunHistory, samples_csv
 from fastapi import HTTPException
 
@@ -41,12 +42,21 @@ def check_presets():
                 samples = detail["samples"]
                 phases = [event["status"] for event in detail["events"]]
                 assert detail["status"] == "COMPLETED" and detail["summary"]["sample_count"] == len(samples)
+                assert f"采样 {len(samples)} 条" in detail["summary"]["message"]
+                assert "视距占比" in detail["summary"]["message"] and "平均对齐误差" in detail["summary"]["message"]
                 assert {"PLANNING", "MOVING", "ALIGNING", "COLLECTING", "NEXT_POINT", "COMPLETED"} <= set(phases)
                 if mode == "stationary":
                     assert len(samples) == 30 and all(sample["is_aligned"] for sample in samples)
                 else:
                     assert any(sample["ugv_02"]["speed_mps"] > 0 for sample in samples)
                 assert all(sample["los_status"] in ("LoS", "NLoS") for sample in samples)
+        engine.switch_scene("corridor_lab")
+        point = {"x": 14.0, "y": 7.5}
+        run = engine.start_collection(CollectRequest(scene_id="corridor_lab",
+                                     points=[{"ugv_01": point, "ugv_02": point}]))
+        finish(engine)
+        samples = engine.history.detail(run["run_id"], include_samples=True)["samples"]
+        assert samples and all(sample["distance_3d_m"] >= 1.10 for sample in samples)
     finally:
         engine.history.close()
 
@@ -70,8 +80,8 @@ def check_conflict_and_restart(db_path):
                                             allowed=True, remaining_s=25), now_mono=now + 0.1)
 
     collection = engine.start_collection(CollectRequest(scene_id="corridor_lab", mode="mobile", points=[
-        {"ugv_01": {"x": 4.5, "y": 7.5}, "ugv_02": {"x": 7.5, "y": 7.5}},
-        {"ugv_02": {"x": 9.5, "y": 7.5}},
+        {"ugv_01": {"x": 4.5, "y": 7.5}, "ugv_02": {"x": 5.35, "y": 9.85}},
+        {"ugv_02": {"x": 7.35, "y": 9.85}},
     ], heights={"ugv_01": 1.25}))
     dispatch("busy", 11)
     result = next(p for p in sent if p["kind"] == "result" and p["task_id"] == "busy")
@@ -86,12 +96,12 @@ def check_conflict_and_restart(db_path):
             break
     assert any(p["kind"] == "result" and p["task_id"] == "allowed" and p["state"] == "COMPLETED" for p in sent)
     engine.assign_task("dog_01", TaskRequest(task_type=TaskType.TERRAIN_REACH,
-                                            waypoints=[WaypointInput(point_id="LOCAL", x=5, y=5.2)]))
+                                            waypoints=[WaypointInput(point_id="LOCAL", x=5, y=6.65)]))
     for _ in range(100):
         engine.step(0.05)
     coop = engine.assign_coop_task(CoopTaskRequest(
         coop_type=CoopType.ESCORT_TRACK,
-        waypoints=[WaypointInput(point_id="COOP", x=8, y=5.2)],
+        waypoints=[WaypointInput(point_id="COOP", x=8, y=6.65)],
     ))
     for _ in range(250):
         engine.step(0.05)
@@ -372,6 +382,150 @@ def check_duplicate_task():
         engine.history.close()
 
 
+def check_local_navigation_summary():
+    engine = new_engine()
+    try:
+        task_id = "0123456789abcdef0123456789abcdef"
+        engine.assign_task("ugv_01", TaskRequest(
+            task_id=task_id, task_type=TaskType.WAYPOINT_DWELL,
+            waypoints=[WaypointInput(point_id="P02", x=14, y=6.65, dwell_sec=3)],
+        ))
+        term = engine.terminals["ugv_01"]
+        for _ in range(500):
+            engine.step(0.05)
+            if term.task_id is None:
+                break
+        row = engine.history.list({"source": "vts_web", "status": "COMPLETED"})["items"][0]
+        detail = engine.history.detail(row["run_id"])
+        summary = row["summary"]
+        message = summary["message"]
+        assert summary["dwell_s"] == 3.0 and summary["duration_s"] > 3.0
+        assert summary["distance_m"] >= 9.5 and summary["final_pose"]["x"] == 14
+        assert message.startswith("到达 P02 (14.0, 6.7) · 驻留 3.0s")
+        assert f"电量 {term.battery_pct:.0f}%" in message and f"耗时 {summary['duration_s']:.1f}s" in message
+        assert detail["events"][-1]["message"] == message
+        assert all(task_id not in event["message"] and "WAYPOINT_DWELL" not in event["message"]
+                   for event in detail["events"])
+    finally:
+        engine.history.close()
+
+
+def check_dual_align_demo_routes():
+    engine = new_engine()
+    try:
+        for scene in engine.scenes.list_summaries():
+            engine.reset_all()
+            engine.switch_scene(scene["scene_id"])
+            a, b, dog = engine.terminals.values()
+            base_start = (b.pose.x, b.pose.y, b.pose.z)
+            started = engine.start_dual_align_demo(scene["scene_id"])
+            assert started["phase"] == "DEPLOYING" and engine.alignment_mode == "ugv_pair_auto"
+            demo = engine.dual_align_demo
+            assert 2 <= len(demo.waypoints) <= 3
+            headings, pitches, phases, visibility = [], [], set(), set()
+            for _ in range(600):
+                engine.step(0.05)
+                phases.add(demo.phase)
+                pair = engine.pair_alignment
+                visibility.add(pair["los_status"])
+                assert hypot(a.pose.x - b.pose.x, a.pose.y - b.pose.y) >= 1.10
+                assert all(hypot(term.pose.x - dog.pose.x, term.pose.y - dog.pose.y) >= 1.20 for term in (a, b))
+                assert (b.pose.x, b.pose.y, b.pose.z) == base_start and b.speed_mps == 0
+                if a.speed_mps > 0:
+                    assert abs(a.lift_height - 0.85) < 0.01 and a.lift_height <= 0.9
+                    assert abs(b.lift_height - 1.8) < 0.01
+                    headings.append(b.gimbal_yaw)
+                    pitches.append(b.gimbal_pitch)
+                if not demo.active:
+                    break
+            assert demo.phase == "COMPLETED" and 15 <= demo.elapsed <= 25, demo.snapshot()
+            assert {"DEPLOYING", "MOVING", "HOLDING", "COMPLETED"} <= phases
+            assert demo.locked_for >= 2 and pair["is_aligned"] and pair["los_status"] == "LoS"
+            assert max(abs(remainder(heading - headings[0], 360)) for heading in headings) >= 90
+            assert max(pitches) - min(pitches) >= 5
+            if scene["scene_id"] == "stairwell_2f":
+                assert visibility == {"LoS", "NLoS"}
+            assert a.state == b.state == TaskState.IDLE and engine.alignment_mode == "ugv_pair_auto"
+            assert engine.history.detail(started["demo_id"])["status"] == "COMPLETED"
+    finally:
+        engine.history.close()
+
+
+def check_dual_align_demo_conflicts_and_cancel():
+    from backend import main
+
+    engine = new_engine()
+    scene_id = engine.current_scene.scene_id
+    req = main.DualAlignDemoRequest(scene_id=scene_id)
+
+    def assert_http_conflict(action, reason):
+        try:
+            action()
+        except main.HTTPException as exc:
+            assert exc.status_code == 409 and reason in exc.detail
+        else:
+            raise AssertionError("Expected HTTP 409")
+
+    try:
+        with patch.object(main, "engine", engine):
+            collection = engine.start_collection(CollectRequest(scene_id=scene_id))
+            assert_http_conflict(lambda: main.start_dual_align_demo(req), "双车数据采集")
+            assert engine.collection.run_id == collection["run_id"] and engine.collection.active
+            engine.cancel_collection(collection["run_id"])
+
+            sent = []
+            handler = PlatformV2MultiNodeHandler(engine, PlatformV2Config(enabled=True),
+                                                 lambda _, payload: sent.append(payload))
+            handler.on_connected(10)
+
+            def grant_navigation(task_id):
+                topic = "platform/v2/nodes/ugv-02/command"
+                fields = dict(version=2, node_id="ugv-02", task_id=task_id, lease_token="lease")
+                handler.handle_incoming(topic, dict(**fields, kind="command", action="execute", device_id="ugv_02",
+                    operation="navigation.goto", parameters=dict(x=15, y=7.5, yaw=0, frame="map")), 11)
+                nonce = next(msg["nonce"] for msg in sent if msg["kind"] == "authorization_request"
+                             and msg["task_id"] == task_id)
+                handler.handle_incoming(topic, dict(**fields, kind="authorization_reply", nonce=nonce,
+                                                   allowed=True, remaining_s=25), 11.1)
+                return topic, fields
+
+            topic, fields = grant_navigation("before-demo")
+            base = engine.terminals["ugv_02"]
+            assert base.task_id == "before-demo"
+            assert_http_conflict(lambda: main.start_dual_align_demo(req), "上位平台导航")
+            assert base.task_id == "before-demo" and base.state == TaskState.MOVING
+            handler.handle_incoming(topic, dict(**fields, kind="command", action="cancel"), 11.2)
+
+            start = main.start_dual_align_demo(req)
+            assert_http_conflict(lambda: main.start_dual_align_demo(req), "动态对准演示")
+            assert_http_conflict(lambda: main.start_collection(CollectRequest(scene_id=scene_id)), "动态对准演示")
+            grant_navigation("during-demo")
+            busy = next(msg for msg in sent if msg["kind"] == "result" and msg["task_id"] == "during-demo")
+            assert busy["state"] == "FAILED" and "动态对准演示" in busy["error"]
+            assert engine.dual_align_demo.active and base.task_id is None
+
+            for _ in range(80):
+                engine.step(0.05)
+            lead = engine.terminals["ugv_01"]
+            assert lead.speed_mps > 0 and engine.dual_align_demo.phase == "MOVING"
+            assert_http_conflict(lambda: main.cancel_dual_align_demo(main.CancelDualAlignDemoRequest(
+                demo_id="stale")), "已结束或已切换")
+            ended = main.cancel_dual_align_demo(main.CancelDualAlignDemoRequest(demo_id=start["demo_id"]))
+            assert ended["phase"] == "CANCELLED" and engine.alignment_mode == "off"
+            assert lead.state == TaskState.IDLE and lead.speed_mps == 0 and lead.task_id is None
+            assert engine.history.detail(start["demo_id"])["status"] == "CANCELLED"
+
+            engine.switch_scene("stairwell_2f")
+            engine.start_dual_align_demo("stairwell_2f")
+            for _ in range(80):
+                engine.step(0.05)
+            engine.switch_scene("hybrid_building")
+            assert engine.get_snapshot()["dual_align_demo"]["phase"] == "CANCELLED"
+            assert engine.alignment_mode == "off" and all(t.speed_mps == 0 for t in engine.terminals.values())
+    finally:
+        engine.history.close()
+
+
 if __name__ == "__main__":
     check_presets()
     with TemporaryDirectory() as directory:
@@ -384,6 +538,10 @@ if __name__ == "__main__":
     asyncio.run(check_slow_websocket())
     check_lowering()
     check_stale_commands()
+    check_local_navigation_summary()
+    check_dual_align_demo_routes()
+    check_dual_align_demo_conflicts_and_cancel()
+    print("PASS: dual alignment demo in all scenes, HTTP conflicts, cancellation and scene switch")
     check_duplicate_task()
     print("PASS: both modes in all scenes, conflict, local and external history, restart, CSV")
     print("PASS: audit regressions P0-1 to P0-3 and P1-1 to P1-5")

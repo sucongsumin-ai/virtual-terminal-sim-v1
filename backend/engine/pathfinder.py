@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from backend.engine.scene_loader import ALLOWED_TERRAINS, TERRAIN_COST, SceneData
 from backend.models import DynamicObstacle, TerrainType, TerminalType
@@ -52,36 +52,21 @@ def _cell_passable(
     return terrain
 
 
-def _nearest_passable_node(
-    scene: SceneData,
-    terminal_type: TerminalType,
-    node: GridNode,
-    dynamic_obstacles: List[DynamicObstacle],
-    max_radius: int = 2,
-) -> Optional[GridNode]:
-    f, c, r = node
-    if _cell_passable(scene, terminal_type, f, c, r, dynamic_obstacles) is not None:
-        return node
-    for rad in range(1, max_radius + 1):
-        for dc in range(-rad, rad + 1):
-            for dr in range(-rad, rad + 1):
-                nc, nr = c + dc, r + dr
-                if _cell_passable(scene, terminal_type, f, nc, nr, dynamic_obstacles) is not None:
-                    return (f, nc, nr)
-    return None
-
-
 def find_path(
     scene: SceneData,
     terminal_type: TerminalType,
     start: Tuple[float, float, int],
     goal: Tuple[float, float, int],
     dynamic_obstacles: Optional[List[DynamicObstacle]] = None,
+    *,
+    occupied: Optional[Callable[[int, float, float], bool]] = None,
 ) -> List[PathPoint]:
     """Terrain-aware multi-floor A* pathfinder."""
     obs = dynamic_obstacles or []
     sx, sy, sf = start
     gx, gy, gf = goal
+    if not (0 <= gx < scene.width and 0 <= gy < scene.height and 0 <= gf < scene.num_floors):
+        raise TerrainUnreachableError("导航目标超出场景范围")
 
     # Check goal terrain explicitly first for clear UNREACHABLE_TERRAIN diagnostics
     goal_terrain = scene.get_terrain(gf, gx, gy, obs)
@@ -94,12 +79,39 @@ def find_path(
     sc, sr = scene.world_to_grid(sx, sy)
     gc, gr = scene.world_to_grid(gx, gy)
 
-    start_node = _nearest_passable_node(scene, terminal_type, (sf, sc, sr), obs, max_radius=3)
+    goal_node = (gf, gc, gr)
+
+    def position(node):
+        return (gx, gy) if node == goal_node else scene.grid_to_world(node[1], node[2])
+
+    def passable(f, c, r):
+        terrain = _cell_passable(scene, terminal_type, f, c, r, obs)
+        if terrain is not None and occupied and occupied(f, *position((f, c, r))):
+            return None
+        return terrain
+
+    def clear_segment(f, a, b):
+        steps = max(1, math.ceil(math.dist(a, b) / (scene.resolution / 4)))
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        for i in range(1, steps + 1):
+            t = i / steps
+            x, y = a[0] + dx * t, a[1] + dy * t
+            if occupied(f, x, y) or scene.get_terrain(f, x, y, obs) not in ALLOWED_TERRAINS[terminal_type]:
+                return False
+        return True
+
+    def usable_start(c, r):
+        return passable(sf, c, r) is not None and (
+            not occupied or clear_segment(sf, (sx, sy), position((sf, c, r))))
+
+    start_node = next(((sf, c, r) for radius in range(4)
+                       for c in range(sc - radius, sc + radius + 1)
+                       for r in range(sr - radius, sr + radius + 1)
+                       if usable_start(c, r)), None)
     if start_node is None:
         raise TerrainUnreachableError("当前起点被障碍物完全包围，无法规划路径")
 
-    goal_node = (gf, gc, gr)
-    if _cell_passable(scene, terminal_type, gf, gc, gr, obs) is None:
+    if passable(gf, gc, gr) is None:
         raise TerrainUnreachableError(
             f"目标点 ({gx:.1f}, {gy:.1f}) 不可通行 ({goal_terrain.value})",
             terrain=goal_terrain.value,
@@ -132,14 +144,14 @@ def find_path(
         # 8-connected neighbors on same floor
         for dc, dr, step_dist in NEIGHBORS_8:
             nc, nr = cc + dc, cr + dr
-            nt = _cell_passable(scene, terminal_type, cf, nc, nr, obs)
+            nt = passable(cf, nc, nr)
             if nt is None:
                 continue
             # Prevent diagonal corner cutting through obstacles
             if dc != 0 and dr != 0:
                 if (
-                    _cell_passable(scene, terminal_type, cf, cc + dc, cr, obs) is None
-                    or _cell_passable(scene, terminal_type, cf, cc, cr + dr, obs) is None
+                    passable(cf, cc + dc, cr) is None
+                    or passable(cf, cc, cr + dr) is None
                 ):
                     continue
             nxt: GridNode = (cf, nc, nr)
@@ -153,7 +165,7 @@ def find_path(
         # Cross-floor portals
         if current in scene.portal_edges:
             for pf, pc, pr, p_cost in scene.portal_edges[current]:
-                nt = _cell_passable(scene, terminal_type, pf, pc, pr, obs)
+                nt = passable(pf, pc, pr)
                 if nt is None:
                     continue
                 nxt = (pf, pc, pr)
@@ -181,11 +193,8 @@ def find_path(
 
     # Convert to world points and simplify collinear points on flat segments
     raw_points: List[PathPoint] = []
-    for idx, (nf, nc, nr) in enumerate(nodes):
-        if idx == len(nodes) - 1:
-            wx, wy = gx, gy
-        else:
-            wx, wy = scene.grid_to_world(nc, nr)
+    for nf, nc, nr in nodes:
+        wx, wy = position((nf, nc, nr))
         wz = scene.get_elevation(nf, wx, wy)
         raw_points.append((wx, wy, wz, nf))
 

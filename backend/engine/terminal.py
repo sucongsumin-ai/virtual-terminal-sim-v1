@@ -7,6 +7,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.engine.pathfinder import PathPoint, TerrainUnreachableError, find_path, path_intersects_obstacles
 from backend.engine.scene_loader import SceneData
+from backend.engine.task_summary import TASK_NAMES, terminal_summary, waypoint_label
+from backend.engine.traffic import ParkingUnavailable
 from backend.models import (
     AlertInfo,
     DynamicObstacle,
@@ -61,6 +63,8 @@ class VirtualTerminal:
         self.speed_scale: float = 1.0
         self.battery_pct: float = 100.0
         self.low_battery_threshold: float = 20.0
+        self.resume_charge_threshold: float = 90.0
+        self._suspended_task: Optional[Dict[str, Any]] = None
 
         # State machine
         self.state: TaskState = TaskState.IDLE
@@ -77,8 +81,14 @@ class VirtualTerminal:
         self.return_to_base: bool = False
         self._returning_to_charge: bool = False
         self._returning_to_spawn: bool = False
+        self._execution_s = self._distance_m = self._dwell_s = 0.0
+        self._last_point_label = ""
+        self.last_execution = None
 
         # Path & motion
+        self.traffic = None
+        self.traffic_order = 0
+        self.traffic_wait = self.traffic_retry = self.traffic_clear_distance = 0.0
         self.path: List[PathPoint] = []
         self.path_idx: int = 0
         self.trail: List[List[float]] = []
@@ -113,6 +123,7 @@ class VirtualTerminal:
 
     def reset_for_scene(self, scene: SceneData) -> None:
         self.scene_id = scene.scene_id
+        self.traffic_order = 0
         spawn = scene.spawns.get(self.terminal_id, {"x": 3.0, "y": 3.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0})
         self.floor_idx = int(spawn.get("floor_idx", 0))
         z = scene.get_elevation(self.floor_idx, float(spawn["x"]), float(spawn["y"]))
@@ -130,6 +141,7 @@ class VirtualTerminal:
         self.state = TaskState.IDLE
         self._paused_from_state = None
         self.alert = None
+        self._suspended_task = None
         self._clear_task_runtime()
         self.lift_height = 0.8
         self.target_lift_height = 0.8
@@ -145,6 +157,10 @@ class VirtualTerminal:
         self.trail = [[round(self.pose.x, 2), round(self.pose.y, 2), round(self.pose.z, 2)]]
 
     def _clear_task_runtime(self) -> None:
+        if self.task_id:
+            self.last_execution = (self.task_id, self.execution_snapshot())
+        self._execution_s = self._distance_m = self._dwell_s = 0.0
+        self._last_point_label = ""
         self._obstacle_resume_state: Optional[TaskState] = None
         self.task_id = None
         self.task_type = None
@@ -157,11 +173,34 @@ class VirtualTerminal:
         self._returning_to_spawn = False
         self.path = []
         self.path_idx = 0
+        self.traffic_wait = self.traffic_retry = self.traffic_clear_distance = 0.0
         self.dwell_remaining_sec = 0.0
         self._posture_queue = []
         self._posture_timer = 0.0
         self._completed_steps = 0
         self._total_steps = 0
+
+    def execution_snapshot(self, task_id=None):
+        if task_id is not None and task_id != self.task_id and self.last_execution and task_id == self.last_execution[0]:
+            return self.last_execution[1].copy()
+        snapshot = {
+            "scene_id": self.scene_id,
+            "task_state": self.state.value,
+            "final_pose": {axis: round(getattr(self.pose, axis), precision)
+                           for axis, precision in (("x", 3), ("y", 3), ("z", 3), ("yaw", 1))},
+            "battery_pct": round(self.battery_pct, 1),
+            "duration_s": round(self._execution_s, 3),
+            "distance_m": round(self._distance_m, 3),
+            "dwell_s": round(self._dwell_s, 3),
+            "point_label": self._last_point_label,
+        }
+        if self.terminal_type == TerminalType.UGV:
+            snapshot.update(lift_height=round(self.lift_height, 2), gimbal_yaw=round(self.gimbal_yaw, 1),
+                            gimbal_pitch=round(self.gimbal_pitch, 1), align_state=self.align_state,
+                            align_target_id=self.align_target_id)
+        else:
+            snapshot.update(floor_idx=self.floor_idx, posture=self.posture)
+        return snapshot
 
     def _set_state(self, new_state: TaskState, reason: str = "") -> None:
         if self.state == new_state:
@@ -175,6 +214,40 @@ class VirtualTerminal:
             f"{self.terminal_id}: {old.value} → {new_state.value}" + (f" ({reason})" if reason else ""),
             {"from": old.value, "to": new_state.value, "task_id": self.task_id, "reason": reason},
         )
+
+    def parking_path(self, scene, start, goal, obstacles):
+        if self.traffic:
+            return self.traffic.park(self, scene, start, goal, obstacles)
+        return find_path(scene, self.terminal_type, start, goal, obstacles)
+
+    @property
+    def parking_goal(self):
+        if self.path and self.state in (TaskState.MOVING, TaskState.RETURNING, TaskState.PAUSED):
+            return self.path[-1]
+        return None
+
+    def apply_position_correction(self, scene, obstacles, point):
+        goal = self.parking_goal
+        self.pose.x, self.pose.y, self.pose.z, self.floor_idx = point
+        self.floor_label = scene.get_floor_label(self.floor_idx, self.pose.z)
+        self.speed_mps = 0.0
+        self.trail.append([round(value, 2) for value in point[:3]])
+        if len(self.trail) > 400:
+            self.trail.pop(0)
+        if goal is not None:
+            try:
+                self._follow_path(self.parking_path(scene, (point[0], point[1], point[3]),
+                                                    (goal[0], goal[1], goal[3]), obstacles))
+            except TerrainUnreachableError as exc:
+                self.trigger_error("TRAFFIC_BLOCKED", str(exc))
+
+    def _follow_path(self, path, *, depart=False):
+        self.path, self.path_idx = path, 0
+        if self.traffic:
+            if depart:
+                self.traffic.depart(self)
+            else:
+                self.traffic.clear_wait(self)
 
     def assign_task(
         self,
@@ -199,7 +272,8 @@ class VirtualTerminal:
             wp_floor = scene.infer_floor_idx(wp.z, wp.floor_idx)
             wp_z = scene.get_elevation(wp_floor, wp.x, wp.y)
             try:
-                seg_path = find_path(scene, self.terminal_type, sim_start, (wp.x, wp.y, wp_floor), dynamic_obstacles)
+                goal = (wp.x, wp.y, wp_floor)
+                seg_path = self.parking_path(scene, sim_start, goal, dynamic_obstacles)
             except TerrainUnreachableError as exc:
                 self._emit(
                     "ALERT",
@@ -211,11 +285,12 @@ class VirtualTerminal:
                 raise
             if idx == 0:
                 first_path = seg_path
-            sim_start = (wp.x, wp.y, wp_floor)
+            sim_start = (seg_path[-1][0], seg_path[-1][1], wp_floor)
             wp_copy = wp.model_copy(update={"z": wp_z, "floor_idx": wp_floor})
             resolved_wps.append(wp_copy)
 
         self._clear_task_runtime()
+        self._suspended_task = None
         self.alert = None
         self.task_id = req.task_id or f"T_{int(time.time())}_{uuid.uuid4().hex[:4].upper()}"
         self.task_type = req.task_type
@@ -230,9 +305,8 @@ class VirtualTerminal:
         # Prepare actuators for travel
         self.target_lift_height = 0.8
         self.target_gimbal_yaw = 0.0
-        self.path = first_path
-        self.path_idx = 0
-        self._set_state(TaskState.MOVING, f"开始执行 {req.task_type.value}")
+        self._follow_path(first_path, depart=True)
+        self._set_state(TaskState.MOVING, f"开始{TASK_NAMES[req.task_type.value]}")
         return {
             "accepted": True,
             "task_id": self.task_id,
@@ -246,6 +320,7 @@ class VirtualTerminal:
         dynamic_obstacles: List[DynamicObstacle],
         task_id: Optional[str] = None,
         reason: str = "返航充电",
+        preserve_suspended: bool = False,
     ) -> Dict[str, Any]:
         if not scene.charging_points:
             raise ValueError("当前场景未配置充电桩")
@@ -266,19 +341,20 @@ class VirtualTerminal:
         for ox, oy in bay_offsets:
             cand_x, cand_y = base_x + ox, base_y + oy
             try:
-                path = find_path(
+                path = self.parking_path(
                     scene,
-                    self.terminal_type,
                     (self.pose.x, self.pose.y, self.floor_idx),
                     (cand_x, cand_y, cp_floor),
                     dynamic_obstacles,
                 )
-                dock_x, dock_y = cand_x, cand_y
+                dock_x, dock_y = path[-1][:2]
                 break
             except TerrainUnreachableError as exc:
                 last_err = exc
         if path is None:
             raise last_err or TerrainUnreachableError("无法规划到充电桩的路径")
+        if not preserve_suspended:
+            self._suspended_task = None
         self._clear_task_runtime()
         self.alert = None
         self.task_id = task_id or f"CHG_{int(time.time())}"
@@ -298,8 +374,7 @@ class VirtualTerminal:
         self._total_steps = 1
         self.target_lift_height = 0.8
         self.target_gimbal_yaw = 0.0
-        self.path = path
-        self.path_idx = 0
+        self._follow_path(path, depart=True)
         self._set_state(TaskState.RETURNING, reason)
         return {"accepted": True, "task_id": self.task_id, "terminal_id": self.terminal_id}
 
@@ -309,18 +384,19 @@ class VirtualTerminal:
             return False
         sf = int(spawn.get("floor_idx", 0))
         try:
-            path = find_path(
+            path = self.parking_path(
                 scene,
-                self.terminal_type,
                 (self.pose.x, self.pose.y, self.floor_idx),
                 (float(spawn["x"]), float(spawn["y"]), sf),
                 dynamic_obstacles,
             )
+        except ParkingUnavailable as exc:
+            self.trigger_error("TRAFFIC_BLOCKED", str(exc))
+            return True
         except TerrainUnreachableError:
             return False
         self._returning_to_spawn = True
-        self.path = path
-        self.path_idx = 0
+        self._follow_path(path)
         self.target_lift_height = 0.8
         self._set_state(TaskState.RETURNING, "任务结束返航待命位")
         return True
@@ -349,6 +425,7 @@ class VirtualTerminal:
         self._gimbal_demo_hold = 0.0
         self.posture = "STAND"
         self.pose.pitch = 0.0
+        self._suspended_task = None
         self._clear_task_runtime()
         self._set_state(TaskState.IDLE, "任务已取消")
 
@@ -406,6 +483,52 @@ class VirtualTerminal:
             self._clear_task_runtime()
             self._set_state(TaskState.IDLE, "人工接管恢复待命")
 
+    def _trigger_low_battery_return(
+        self, scene: SceneData, dynamic_obstacles: List[DynamicObstacle], reason: str
+    ) -> None:
+        """Suspend active standalone task (if any) and trigger autonomous recharge."""
+        if self.battery_pct >= self.low_battery_threshold or self.state in (
+            TaskState.RETURNING,
+            TaskState.CHARGING,
+            TaskState.ERROR,
+        ):
+            return
+        if (
+            self.task_id
+            and self.task_type not in (None, TaskType.AUTO_CHARGE)
+            and not self.task_id.startswith("COOP_")
+            and self.waypoints
+            and self.current_wp_idx < len(self.waypoints)
+        ):
+            self._suspended_task = {
+                "task_id": self.task_id,
+                "task_type": self.task_type,
+                "waypoints": list(self.waypoints),
+                "current_wp_idx": self.current_wp_idx,
+                "current_loop": self.current_loop,
+                "total_loops": self.total_loops,
+                "return_to_base": self.return_to_base,
+                "total_steps": self._total_steps,
+                "completed_steps": self._completed_steps,
+            }
+        self._emit(
+            "ALERT",
+            "LOW_BATTERY",
+            self.terminal_id,
+            f"{self.terminal_id} 电量低于 {self.low_battery_threshold:.0f}%，触发自主返航充电",
+            {"battery_pct": round(self.battery_pct, 1), "will_resume": self._suspended_task is not None},
+        )
+        try:
+            self.start_return_charge(
+                scene,
+                dynamic_obstacles,
+                reason=reason,
+                preserve_suspended=self._suspended_task is not None,
+            )
+        except TerrainUnreachableError as exc:
+            self._suspended_task = None
+            self.trigger_error("CHARGE_PATH_BLOCKED", f"低电返航失败：{exc}")
+
     def set_battery(self, pct: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
         self.battery_pct = max(1.0, min(100.0, pct))
         self._emit(
@@ -415,15 +538,7 @@ class VirtualTerminal:
             f"{self.terminal_id} 电量模拟置为 {self.battery_pct:.1f}%",
             {"battery_pct": self.battery_pct},
         )
-        if self.battery_pct < self.low_battery_threshold and self.state not in (
-            TaskState.RETURNING,
-            TaskState.CHARGING,
-            TaskState.ERROR,
-        ):
-            try:
-                self.start_return_charge(scene, dynamic_obstacles, reason="电量低于 20%，自动返航充电")
-            except TerrainUnreachableError as exc:
-                self.trigger_error("CHARGE_PATH_BLOCKED", f"低电返航路径受阻：{exc}")
+        self._trigger_low_battery_return(scene, dynamic_obstacles, reason="电量低于 20%，自动返航充电")
 
     def check_dynamic_obstacles(
         self, scene: SceneData, dynamic_obstacles: List[DynamicObstacle], *, removed: bool = False,
@@ -437,7 +552,10 @@ class VirtualTerminal:
                 return
 
         # Determine current target goal
-        if self._returning_to_charge and self.waypoints:
+        if self.path:
+            px, py, _, pf = self.path[-1]
+            goal = (px, py, pf)
+        elif self._returning_to_charge and self.waypoints:
             wp = self.waypoints[0]
             goal = (wp.x, wp.y, wp.floor_idx or 0)
         elif self._returning_to_charge and scene.charging_points:
@@ -461,15 +579,13 @@ class VirtualTerminal:
                 {"x": round(self.pose.x, 2), "y": round(self.pose.y, 2)},
             )
         try:
-            new_path = find_path(
+            new_path = self.parking_path(
                 scene,
-                self.terminal_type,
                 (self.pose.x, self.pose.y, self.floor_idx),
                 goal,
                 dynamic_obstacles,
             )
-            self.path = new_path
-            self.path_idx = 0
+            self._follow_path(new_path)
             if resume_state is not None:
                 self._obstacle_resume_state = None
                 self.alert = None
@@ -500,6 +616,9 @@ class VirtualTerminal:
             if pair_gimbal_target is None:
                 self._step_manual_gimbal(dt)
 
+        if self.task_id and self.state not in (TaskState.IDLE, TaskState.ERROR, TaskState.CHARGING):
+            self._execution_s += dt
+
         # Battery consumption & charging
         self._update_battery(dt, scene, dynamic_obstacles)
 
@@ -512,6 +631,9 @@ class VirtualTerminal:
 
         if self.state == TaskState.CHARGING:
             self.speed_mps = 0.0
+            if self._suspended_task is not None and self.battery_pct >= self.resume_charge_threshold:
+                self._resume_suspended_task(scene, dynamic_obstacles)
+                return
             if self.battery_pct >= 99.9:
                 self.battery_pct = 100.0
                 self._clear_task_runtime()
@@ -574,21 +696,7 @@ class VirtualTerminal:
                 rate = 0.6
 
         self.battery_pct = max(0.0, self.battery_pct - rate * mins)
-        if (
-            self.battery_pct < self.low_battery_threshold
-            and self.state not in (TaskState.RETURNING, TaskState.CHARGING, TaskState.ERROR)
-        ):
-            self._emit(
-                "ALERT",
-                "LOW_BATTERY",
-                self.terminal_id,
-                f"{self.terminal_id} 电量低于 {self.low_battery_threshold:.0f}%，触发自主返航充电",
-                {"battery_pct": round(self.battery_pct, 1)},
-            )
-            try:
-                self.start_return_charge(scene, dynamic_obstacles, reason="低电自动返航")
-            except TerrainUnreachableError as exc:
-                self.trigger_error("CHARGE_PATH_BLOCKED", f"低电返航失败：{exc}")
+        self._trigger_low_battery_return(scene, dynamic_obstacles, reason="低电自动返航")
 
     def _step_moving(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
         if self.path_idx >= len(self.path):
@@ -620,31 +728,33 @@ class VirtualTerminal:
             self.speed_mps = 0.0
             return
 
-        self.speed_mps = max_speed
         step_dist = max_speed * dt
+        arriving = horiz_dist <= step_dist + 1e-8
+        ratio = 1.0 if arriving else step_dist / horiz_dist
+        nx, ny = self.pose.x + dx * ratio, self.pose.y + dy * ratio
+        next_floor = tf if arriving else self.floor_idx
+        next_z = scene.get_elevation(next_floor, nx, ny)
+        fraction, blockers = self.traffic.limit(self, (nx, ny, next_z, next_floor)) if self.traffic else (1.0, [])
+        actual_horiz = horiz_dist * ratio * fraction
+        self.speed_mps = actual_horiz / dt
 
-        if horiz_dist > 1e-4:
+        if actual_horiz > 1e-4:
             target_yaw = math.degrees(math.atan2(dy, dx))
-            self.pose.yaw = _move_angle_towards(self.pose.yaw, target_yaw, 240.0 * dt)
+            max_yaw_rate = 85.9 if self.terminal_type == TerminalType.UGV else 240.0
+            self.pose.yaw = _move_angle_towards(self.pose.yaw, target_yaw, max_yaw_rate * dt)
 
         prev_z = self.pose.z
-        if horiz_dist <= step_dist + 0.05:
-            self.pose.x = tx
-            self.pose.y = ty
+        self.pose.x += dx * ratio * fraction
+        self.pose.y += dy * ratio * fraction
+        if arriving and not blockers:
             self.floor_idx = tf
-            self.pose.z = scene.get_elevation(self.floor_idx, self.pose.x, self.pose.y)
             self.path_idx += 1
-        else:
-            ratio = step_dist / horiz_dist
-            self.pose.x += dx * ratio
-            self.pose.y += dy * ratio
-            self.pose.z = scene.get_elevation(self.floor_idx, self.pose.x, self.pose.y)
+        self.pose.z = scene.get_elevation(self.floor_idx, self.pose.x, self.pose.y)
 
         # Compute realistic pitch from elevation slope
         dz = self.pose.z - prev_z
-        actual_horiz = max(min(step_dist, horiz_dist), 1e-4)
         if abs(dz) > 1e-4:
-            raw_pitch = math.degrees(math.atan2(dz, actual_horiz))
+            raw_pitch = math.degrees(math.atan2(dz, max(actual_horiz, 1e-4)))
             raw_pitch = max(-28.0, min(28.0, raw_pitch))
             self.pose.pitch = _move_towards(self.pose.pitch, raw_pitch, 120.0 * dt)
         else:
@@ -652,7 +762,7 @@ class VirtualTerminal:
 
         self.floor_label = scene.get_floor_label(self.floor_idx, self.pose.z)
 
-        if self.terminal_type == TerminalType.QUADRUPED:
+        if self.terminal_type == TerminalType.QUADRUPED and actual_horiz > 1e-4:
             self.gait_phase = (self.gait_phase + dt * (5.5 if cur_terrain == TerrainType.STAIRS else 7.5)) % (2 * math.pi)
             if cur_terrain == TerrainType.STAIRS or abs(self.pose.pitch) > 5.0:
                 self.posture = "CLIMB_STAIRS"
@@ -660,13 +770,20 @@ class VirtualTerminal:
                 self.posture = "WALK"
 
         # Record trail every 0.35m
-        self._trail_accum += min(step_dist, horiz_dist)
+        self._distance_m += actual_horiz
+        self._trail_accum += actual_horiz
         if self._trail_accum >= 0.35:
             self._trail_accum = 0.0
             self.trail.append([round(self.pose.x, 2), round(self.pose.y, 2), round(self.pose.z, 2)])
             if len(self.trail) > 400:
                 self.trail = self.trail[-400:]
 
+        if blockers:
+            self.traffic.yield_path(self, blockers, dt, scene, dynamic_obstacles)
+        elif self.traffic_wait:
+            self.traffic_clear_distance += actual_horiz
+            if self.traffic_clear_distance >= 1.0:
+                self.traffic.clear_wait(self)
         if self.path_idx >= len(self.path):
             self._on_segment_arrived(scene, dynamic_obstacles)
 
@@ -676,6 +793,7 @@ class VirtualTerminal:
         self.path_idx = 0
 
         if self._returning_to_charge:
+            self._last_point_label = "充电位"
             self._completed_steps = self._total_steps
             self.pose.pitch = 0.0
             self.posture = "STAND"
@@ -683,6 +801,7 @@ class VirtualTerminal:
             return
 
         if self._returning_to_spawn:
+            self._last_point_label = "待命位"
             self._completed_steps = self._total_steps
             self.pose.pitch = 0.0
             self.posture = "STAND"
@@ -690,6 +809,7 @@ class VirtualTerminal:
             return
 
         wp = self.waypoints[self.current_wp_idx]
+        self._last_point_label = waypoint_label(wp)
         self.pose.yaw = wp.yaw
         self.pose.pitch = 0.0
         self._completed_steps += 1
@@ -706,7 +826,7 @@ class VirtualTerminal:
             self.posture = self._posture_queue[0]
             self.dwell_remaining_sec = max(dwell, hold * len(postures))
             self._apply_posture_pitch(self.posture)
-            self._set_state(TaskState.DWELLING, f"到达 {wp.point_id}，执行姿态演示序列")
+            self._set_state(TaskState.DWELLING, f"到达{self._last_point_label or '目标点'}，开始姿态演示")
             return
 
         if action:
@@ -731,7 +851,7 @@ class VirtualTerminal:
 
         if dwell > 0.0:
             self.dwell_remaining_sec = dwell
-            self._set_state(TaskState.DWELLING, f"到达 {wp.point_id}，停泊 {dwell:.0f}s")
+            self._set_state(TaskState.DWELLING, f"到达{self._last_point_label or '目标点'}，开始驻留")
         else:
             self._advance_to_next_waypoint(scene, dynamic_obstacles)
 
@@ -742,6 +862,7 @@ class VirtualTerminal:
             self.pose.pitch = 0.0
 
     def _step_dwelling(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
+        self._dwell_s += min(dt, self.dwell_remaining_sec)
         self.dwell_remaining_sec = max(0.0, self.dwell_remaining_sec - dt)
 
         if self._posture_queue:
@@ -782,27 +903,65 @@ class VirtualTerminal:
 
         wp = self.waypoints[self.current_wp_idx]
         try:
-            self.path = find_path(
+            path = self.parking_path(
                 scene,
-                self.terminal_type,
                 (self.pose.x, self.pose.y, self.floor_idx),
                 (wp.x, wp.y, wp.floor_idx or 0),
                 dynamic_obstacles,
             )
-            self.path_idx = 0
-            self._set_state(TaskState.MOVING, f"前往航点 {wp.point_id} (第 {self.current_loop}/{self.total_loops} 轮)")
+            self._follow_path(path)
+            self._set_state(TaskState.MOVING, f"前往{waypoint_label(wp) or '目标点'}（第 {self.current_loop}/{self.total_loops} 轮）")
+        except ParkingUnavailable as exc:
+            self.trigger_error("TRAFFIC_BLOCKED", f"{waypoint_label(wp) or '目标点'}：{exc}")
         except TerrainUnreachableError as exc:
-            self.trigger_error("PATH_BLOCKED", f"前往 {wp.point_id} 路径受阻：{exc}")
+            self.trigger_error("PATH_BLOCKED", f"前往{waypoint_label(wp) or '目标点'}路径受阻：{exc}")
+
+    def _resume_suspended_task(self, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
+        saved = self._suspended_task
+        self._suspended_task = None
+        if not saved:
+            return
+        self._returning_to_charge = False
+        self._returning_to_spawn = False
+        self.task_id = saved["task_id"]
+        self.task_type = saved["task_type"]
+        self.waypoints = saved["waypoints"]
+        self.current_wp_idx = saved["current_wp_idx"]
+        self.current_loop = saved["current_loop"]
+        self.total_loops = saved["total_loops"]
+        self.return_to_base = saved["return_to_base"]
+        self._total_steps = saved["total_steps"]
+        self._completed_steps = saved["completed_steps"]
+
+        wp = self.waypoints[self.current_wp_idx]
+        try:
+            path = self.parking_path(
+                scene,
+                (self.pose.x, self.pose.y, self.floor_idx),
+                (wp.x, wp.y, wp.floor_idx or 0),
+                dynamic_obstacles,
+            )
+            self._follow_path(path, depart=True)
+            self._emit(
+                "STATE_CHANGE",
+                "CHARGE_RESUMED_TASK",
+                self.terminal_id,
+                f"{self.terminal_id} 充电至 {self.battery_pct:.0f}%，出桩续作任务 {self.task_id}",
+                {"task_id": self.task_id, "battery_pct": round(self.battery_pct, 1)},
+            )
+            self._set_state(TaskState.MOVING, f"充电至 {self.battery_pct:.0f}%，出桩续作 {waypoint_label(wp) or '目标点'}")
+        except (ParkingUnavailable, TerrainUnreachableError) as exc:
+            self.trigger_error("PATH_BLOCKED", f"出桩续作路径受阻：{exc}")
 
     def _finish_task(self) -> None:
         finished_id = self.task_id
         finished_type = self.task_type.value if self.task_type else ""
-        self._set_state(TaskState.COMPLETED, f"任务 {finished_id} 已完成")
+        self._set_state(TaskState.COMPLETED, "已到达最终点位")
         self._emit(
             "STATE_CHANGE",
             "TASK_COMPLETED",
             self.terminal_id,
-            f"{self.terminal_id} 完成任务 {finished_id} ({finished_type})",
+            terminal_summary("COMPLETED", self.execution_snapshot(), task_id=finished_id),
             {"task_id": finished_id, "task_type": finished_type},
         )
         self._clear_task_runtime()
@@ -826,6 +985,11 @@ class VirtualTerminal:
 
     def to_telemetry(self) -> TerminalTelemetry:
         extra: Dict[str, Any]
+        bms_voltage = round(
+            45.5 + (self.battery_pct / 100.0) * 3.5 + (1.2 if self.state == TaskState.CHARGING else 0.0),
+            2,
+        )
+        bms_current = 10.0 if self.state == TaskState.CHARGING else (-7.5 if abs(self.speed_mps) > 0.05 else -2.0)
         if self.terminal_type == TerminalType.UGV:
             extra = {
                 "lift_height": round(self.lift_height, 2),
@@ -834,6 +998,10 @@ class VirtualTerminal:
                 "align_state": self.align_state,
                 "align_target_id": self.align_target_id,
                 "floor": self.floor_label,
+                "bms_voltage_v": bms_voltage,
+                "bms_current_a": bms_current,
+                "charge_resume_pct": self.resume_charge_threshold,
+                "has_suspended_task": self._suspended_task is not None,
             }
         else:
             extra = {

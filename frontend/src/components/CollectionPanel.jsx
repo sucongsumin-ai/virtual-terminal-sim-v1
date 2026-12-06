@@ -9,7 +9,7 @@ export const RUN_STATES = {
 const cars = ['ugv_01', 'ugv_02'];
 const emptyPair = () => ({ ugv_01: '', ugv_02: '' });
 
-export function CollectionPanel({ scene, collection, onHistory, onUpdate, onResync }) {
+export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
   const [mode, setMode] = useState('stationary');
   const [custom, setCustom] = useState(false);
   const [points, setPoints] = useState([emptyPair(), emptyPair()]);
@@ -33,8 +33,14 @@ export function CollectionPanel({ scene, collection, onHistory, onUpdate, onResy
     }
     finally { setPending(false); }
   };
-  const start = (event) => {
+  const submit = (event) => {
     event.preventDefault();
+    if (pending) return;
+    if (event.nativeEvent.submitter?.name === 'cancel') {
+      if (active) run(() => api.cancelCollection(collection.run_id));
+      return;
+    }
+    if (active || !scene) return;
     const route = custom ? points.map(pair => Object.fromEntries(cars.map(id => {
       const value = pair[id];
       return [id, value === 'spawn' ? scene.spawns[id] : value ? waypoints[Number(value) - 1] : null];
@@ -47,8 +53,7 @@ export function CollectionPanel({ scene, collection, onHistory, onUpdate, onResy
   };
   return (
     <section className="step-block collection-panel" aria-label="双车数据采集">
-      <div className="step-head"><strong>双车数据采集</strong><button type="button" onClick={onHistory}>运行记录</button></div>
-      <form onSubmit={start}>
+      <form id="collection-controls" onSubmit={submit}>
         <div className="collection-grid">
           <label>采集模式<select value={mode} disabled={active || pending} onChange={e => setMode(e.target.value)}>
             <option value="stationary">定点驻留</option><option value="mobile">移动连续</option>
@@ -87,9 +92,11 @@ export function CollectionPanel({ scene, collection, onHistory, onUpdate, onResy
           </div>
           {mode === 'mobile' && <small>行驶车辆的杆高上限为 0.9 m。固定车辆可升杆。</small>}
         </details>
-        <button className="btn-primary" disabled={active || pending || !scene}>启动双车采集</button>
-        {active && <button type="button" disabled={pending}
-          onClick={() => run(() => api.cancelCollection(collection.run_id))}>取消采集</button>}
+        <button className="btn-primary action-button" disabled={active || pending || !scene}>
+          <strong>{mode === 'mobile' ? '双车移动采集' : '双车定点采集'}</strong>
+          <small>{mode === 'mobile' ? '沿航点移动并连续采样' : '双车到位后驻留采样'}</small>
+        </button>
+        {active && <button type="submit" name="cancel" disabled={pending}>取消采集</button>}
       </form>
       {collection && <p>{RUN_STATES[collection.phase]} · {collection.point_index}/{collection.point_count} 点位对 · {collection.sample_count} 样本</p>}
       {collection?.message && <small>{collection.message}</small>}

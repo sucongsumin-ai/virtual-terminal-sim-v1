@@ -5,7 +5,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.engine.pathfinder import TerrainUnreachableError, find_path
+from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.scene_loader import ALLOWED_TERRAINS, SceneData
 from backend.engine.terminal import VirtualTerminal, _normalize_angle
 from backend.models import (
@@ -144,7 +144,7 @@ class CoopCoordinator:
         candidates.sort(key=lambda item: item[0])
         for _, cand in candidates:
             try:
-                find_path(scene, TerminalType.UGV, ugv_start, (cand.x, cand.y, cand.floor_idx or 0), dynamic_obstacles)
+                ugv.parking_path(scene, ugv_start, (cand.x, cand.y, cand.floor_idx or 0), dynamic_obstacles)
                 return cand
             except TerrainUnreachableError:
                 continue
@@ -160,7 +160,7 @@ class CoopCoordinator:
                 d = math.hypot(wx - goal.x, wy - goal.y)
                 if d < best_dist:
                     try:
-                        find_path(scene, TerminalType.UGV, ugv_start, (wx, wy, 0), dynamic_obstacles)
+                        ugv.parking_path(scene, ugv_start, (wx, wy, 0), dynamic_obstacles)
                         best_dist = d
                         best_pt = WaypointInput(
                             point_id="HANDOFF",
@@ -208,9 +208,8 @@ class CoopCoordinator:
                 }
             )
             # Validate dog can actually reach final blind-zone target
-            find_path(
+            dog.parking_path(
                 scene,
-                TerminalType.QUADRUPED,
                 (dog.pose.x, dog.pose.y, dog.floor_idx),
                 (final_wp.x, final_wp.y, final_floor),
                 dynamic_obstacles,

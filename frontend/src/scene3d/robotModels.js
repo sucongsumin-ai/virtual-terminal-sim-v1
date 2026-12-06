@@ -1,5 +1,24 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+let chassisAsset;
+
+function loadChassis() {
+  const folder = import.meta.env.PROD ? 'assets' : 'models';
+  chassisAsset ??= new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}${folder}/umr_chassis.glb`)
+    .then(({ scene }) => {
+      scene.traverse((object) => {
+        if (object.isMesh) object.castShadow = object.receiveShadow = true;
+      });
+      return scene;
+    })
+    .catch(() => {
+      chassisAsset = undefined;
+      return null;
+    });
+  return chassisAsset;
+}
 
 function matStd(color, roughness = 0.45, metalness = 0.2, extra = {}) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
@@ -182,11 +201,24 @@ function shortestAngleDiffDeg(a, b) {
 
 export function createUgvModel(terminalId, accentColor) {
   const root = new THREE.Group();
+  root.name = terminalId;
   const accent = matStd(accentColor, 0.35, 0.25);
   root.rotation.order = 'YZX';
 
   // Soft ground contact shadow matching 1:1 AgileX UMR footprint (0.82 x 0.70m)
-  root.add(createContactShadow(0.62, 0.48, 0.34));
+  const shadow = createContactShadow(0.62, 0.48, 0.34);
+  shadow.userData.exportExclude = true;
+  root.add(shadow);
+
+  const fallback = new THREE.Group();
+  fallback.name = 'ProceduralChassis';
+  root.add(fallback);
+  const chassisReady = loadChassis().then((asset) => {
+    if (!asset) return false;
+    root.add(asset.clone());
+    fallback.visible = false;
+    return true;
+  });
 
   // AgileX UMR industrial palette: crisp white shell, charcoal bumpers/skirt, matte aluminum rack, amber LEDs
   const matWhite = matStd(0xf2f5f8, 0.32, 0.14);
@@ -209,88 +241,101 @@ export function createUgvModel(terminalId, accentColor) {
   });
 
   // =========================================================================
-  // 1. 1:1 AgileX UMR Chassis (L=0.82m, W=0.52m, H=0.46m, ground clearance=0.10m)
+  // 1. 1:1 AgileX UMR Chassis (STEP B-rep: 0.822m x 0.520m x 0.466m, clearance=0.11m)
   // =========================================================================
-  // Lower charcoal belly & protective skirt (y: 0.10 -> 0.22)
-  addMesh(root, new RoundedBoxGeometry(0.76, 0.12, 0.44, 2, 0.02), matCharcoal, [0, 0.16, 0]);
+  // Lower charcoal belly & protective skirt (y: 0.110 -> 0.200)
+  addMesh(fallback, new RoundedBoxGeometry(0.68, 0.09, 0.36, 2, 0.014), matCharcoal, [0, 0.155, 0]);
   for (const side of [-1, 1]) {
-    addMesh(root, new THREE.BoxGeometry(0.25, 0.025, 0.008), accent, [0.05, 0.32, side * 0.252]);
+    addMesh(fallback, new THREE.BoxGeometry(0.24, 0.022, 0.008), accent, [0.04, 0.305, side * 0.236]);
   }
-  // Main crisp white body shell (y: 0.21 -> 0.46, L=0.80, W=0.50)
+  // Main crisp white body shell (y: 0.193 -> 0.431, L=0.792, W=0.468)
   const umrHullGeo = extrudeProfile(
     [
-      [-0.39, -0.125],
-      [0.37, -0.125],
-      [0.41, -0.05],
-      [0.39, 0.125],
-      [-0.38, 0.125],
-      [-0.41, 0.05],
+      [-0.382, -0.105],
+      [0.362, -0.105],
+      [0.382, -0.04],
+      [0.372, 0.105],
+      [-0.372, 0.105],
+      [-0.382, 0.04],
     ],
-    0.5,
-    0.018
+    0.468,
+    0.014
   );
-  addMesh(root, umrHullGeo, matWhite, [0, 0.335, 0]);
+  addMesh(fallback, umrHullGeo, matWhite, [0, 0.312, 0]);
 
-  // Front & rear charcoal wrap bumpers (total length = 0.82m)
-  addMesh(root, new RoundedBoxGeometry(0.06, 0.11, 0.52, 2, 0.018), matCharcoal, [0.39, 0.22, 0]);
-  addMesh(root, new RoundedBoxGeometry(0.06, 0.11, 0.52, 2, 0.018), matCharcoal, [-0.39, 0.22, 0]);
-  // Side charcoal rocker skirts
+  // Factory standard mounting top plate (STEP: 594 x 300 mm, top y=0.4315 m) & 466 mm rear interface cap
+  addMesh(fallback, new THREE.BoxGeometry(0.594, 0.012, 0.3), matAlumDark, [0, 0.4255, 0]);
+  addMesh(fallback, new RoundedBoxGeometry(0.05, 0.0345, 0.07, 1, 0.004), matCharcoal, [-0.24, 0.44875, 0]);
+
+  // Front & rear charcoal wrap bumpers (total length = 0.822 m)
+  addMesh(fallback, new RoundedBoxGeometry(0.052, 0.1, 0.508, 2, 0.014), matCharcoal, [0.385, 0.215, 0]);
+  addMesh(fallback, new RoundedBoxGeometry(0.052, 0.1, 0.508, 2, 0.014), matCharcoal, [-0.385, 0.215, 0]);
+  // Side charcoal rocker skirts (total width = 0.520 m)
   for (const s of [-1, 1]) {
-    addMesh(root, new RoundedBoxGeometry(0.46, 0.075, 0.03, 2, 0.01), matCharcoal, [0, 0.215, s * 0.255]);
+    addMesh(fallback, new RoundedBoxGeometry(0.36, 0.068, 0.024, 2, 0.008), matCharcoal, [0, 0.205, s * 0.248]);
     // Amber LED strips front & rear
-    addMesh(root, new RoundedBoxGeometry(0.018, 0.028, 0.14, 1, 0.006), matAmberLed, [0.408, 0.365, s * 0.15]);
-    addMesh(root, new RoundedBoxGeometry(0.018, 0.026, 0.13, 1, 0.006), matAmberLed, [-0.408, 0.365, s * 0.15]);
+    addMesh(fallback, new RoundedBoxGeometry(0.016, 0.024, 0.13, 1, 0.005), matAmberLed, [0.4, 0.355, s * 0.145]);
+    addMesh(fallback, new RoundedBoxGeometry(0.016, 0.024, 0.12, 1, 0.005), matAmberLed, [-0.4, 0.355, s * 0.145]);
   }
 
-  // Front 3D LiDAR puck + sensor window (+X nose)
-  addMesh(root, new RoundedBoxGeometry(0.036, 0.068, 0.16, 2, 0.01), matCharcoal, [0.395, 0.31, 0]);
-  addMesh(root, new THREE.CylinderGeometry(0.038, 0.042, 0.065, 18), matSensorDark, [0.405, 0.355, 0]);
-  addMesh(root, new THREE.CylinderGeometry(0.039, 0.039, 0.014, 18), matAlum, [0.405, 0.392, 0]);
+  // Front LiDAR puck + 4 corner surround sensors (STEP: +-306 mm, +-191 mm)
+  addMesh(fallback, new RoundedBoxGeometry(0.034, 0.062, 0.15, 2, 0.008), matCharcoal, [0.366, 0.305, 0]);
+  addMesh(fallback, new THREE.CylinderGeometry(0.034, 0.036, 0.06, 18), matSensorDark, [0.372, 0.35, 0]);
+  addMesh(fallback, new THREE.CylinderGeometry(0.035, 0.035, 0.012, 18), matAlum, [0.372, 0.386, 0]);
+  const cornerSensorGeo = new THREE.CylinderGeometry(0.024, 0.026, 0.042, 14);
+  for (const sx of [-0.306, 0.306]) {
+    for (const sz of [-0.191, 0.191]) {
+      addMesh(fallback, cornerSensorGeo, matSensorDark, [sx, 0.402, sz]);
+    }
+  }
 
   // =========================================================================
-  // 2. 4WD4S Independent Steering Wheels (D=0.25m -> R=0.125m, W=0.09m, exact y=0)
+  // 2. 4WD4S Independent Steering Wheels (STEP: D=0.20m -> R=0.10m, W=0.071m, minY=0)
   // =========================================================================
-  const wheelRadius = 0.125;
-  const wheelWidth = 0.09;
-  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 24);
-  const rimGeo = new THREE.CylinderGeometry(0.078, 0.078, wheelWidth + 0.005, 20);
-  const hubGeo = new THREE.CylinderGeometry(0.034, 0.034, wheelWidth + 0.014, 16);
-  const spokeGeo = new THREE.BoxGeometry(0.13, 0.016, 0.012);
-  const treadGeo = new RoundedBoxGeometry(0.022, wheelWidth + 0.006, 0.016, 1, 0.005);
-  const knuckleGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.09, 14);
-  const archGeo = new RoundedBoxGeometry(0.28, 0.024, 0.11, 2, 0.008);
+  const wheelRadius = 0.1;
+  const wheelWidth = 0.071;
+  const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth - 0.009, 48);
+  const rimGeo = new THREE.CylinderGeometry(0.062, 0.062, wheelWidth + 0.004, 20);
+  const hubGeo = new THREE.CylinderGeometry(0.028, 0.028, wheelWidth + 0.01, 16);
+  const spokeGeo = new THREE.BoxGeometry(0.105, 0.014, 0.01);
+  const treadGeo = new RoundedBoxGeometry(0.012, wheelWidth, 0.014, 1, 0.003);
+  const knuckleGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.075, 14);
+  const archGeo = new RoundedBoxGeometry(0.22, 0.02, 0.088, 2, 0.006);
 
   const wheelUnits = [];
   for (const side of [-1, 1]) {
     for (const end of [-1, 1]) {
-      const wx = end * 0.285;
-      const wz = side * 0.245;
+      const wx = end * 0.243;
+      const wz = side * 0.1935;
 
-      // Upper wheel arch flare on body
-      addMesh(root, archGeo, matCharcoal, [wx, 0.295, wz]);
+      // Upper wheel arch flare on body (stays within W=0.520m)
+      addMesh(fallback, archGeo, matCharcoal, [wx, 0.242, side * 0.206]);
 
       // Steering pivot group (rotates around Y for 4WS)
       const steerGroup = new THREE.Group();
+      steerGroup.name = 'WheelPivot_' + (end > 0 ? 'Front' : 'Rear') + (side < 0 ? 'Left' : 'Right');
       steerGroup.position.set(wx, wheelRadius, wz);
       root.add(steerGroup);
 
       // Steering knuckle vertical post
-      addMesh(steerGroup, knuckleGeo, matAlumDark, [0, 0.095, -side * 0.045]);
+      addMesh(steerGroup, knuckleGeo, matAlumDark, [0, 0.078, -side * 0.036]);
 
       // Rolling spin group (rotates around Z with linear velocity)
       const spinGroup = new THREE.Group();
+      spinGroup.name = 'WheelRoll';
       steerGroup.add(spinGroup);
 
-      addMesh(spinGroup, tireGeo, matRubber, [0, 0, 0], [Math.PI / 2, 0, 0]);
+      // Keep a bottom vertex at grade as the tread and hub roll around the symmetric carcass.
+      addMesh(steerGroup, tireGeo, matRubber, [0, 0, 0], [Math.PI / 2, 0, 0]);
       addMesh(spinGroup, rimGeo, matAlum, [0, 0, 0], [Math.PI / 2, 0, 0]);
       addMesh(spinGroup, hubGeo, matCharcoal, [0, 0, 0], [Math.PI / 2, 0, 0]);
       for (let s = 0; s < 3; s++) {
-        addMesh(spinGroup, spokeGeo, matCharcoal, [0, 0, side * (wheelWidth * 0.5 + 0.004)], [0, 0, (s * Math.PI) / 3], false);
+        addMesh(spinGroup, spokeGeo, matCharcoal, [0, 0, side * (wheelWidth * 0.5 + 0.003)], [0, 0, (s * Math.PI) / 3], false);
       }
       for (let i = 0; i < 12; i++) {
         const ang = (i * Math.PI) / 6;
         const lug = new THREE.Mesh(treadGeo, matRubber);
-        lug.position.set(Math.cos(ang) * (wheelRadius - 0.003), Math.sin(ang) * (wheelRadius - 0.003), 0);
+        lug.position.set(Math.cos(ang) * (wheelRadius - 0.0063), Math.sin(ang) * (wheelRadius - 0.0063), 0);
         lug.rotation.set(Math.PI / 2, 0, ang, 'ZXY');
         lug.castShadow = true;
         spinGroup.add(lug);
@@ -301,46 +346,50 @@ export function createUgvModel(terminalId, accentColor) {
   }
 
   // =========================================================================
-  // 3. Expanded Aluminum Extrusion Top Deck (0.70m x 0.70m, overhanging 0.09m/side)
+  // 3. Custom Expanded Aluminum Extrusion Top Deck (0.70m x 0.70m, mounted on M6 270mm rows)
   // =========================================================================
-  // 4 vertical aluminum riser posts from chassis top (y=0.46) to deck underside (y=0.52)
-  const riserGeo = new THREE.BoxGeometry(0.036, 0.065, 0.036);
-  for (const rx of [-0.26, 0.26]) {
-    for (const rz of [-0.19, 0.19]) {
-      addMesh(root, riserGeo, matAlumDark, [rx, 0.49, rz]);
+  const deck = new THREE.Group();
+  deck.name = 'ExpansionDeck';
+  root.add(deck);
+  // 4 vertical aluminum riser posts from factory top plate (y=0.4315) to deck underside (y=0.524)
+  const riserGeo = new THREE.BoxGeometry(0.036, 0.0925, 0.036);
+  for (const rx of [-0.25, 0.25]) {
+    for (const rz of [-0.135, 0.135]) {
+      addMesh(deck, riserGeo, matAlumDark, [rx, 0.47775, rz]);
     }
   }
   // Support crossbars under the 0.70m x 0.70m deck
-  for (const rx of [-0.26, 0.26]) {
-    addMesh(root, new THREE.BoxGeometry(0.032, 0.026, 0.66), matAlumDark, [rx, 0.512, 0]);
+  for (const rx of [-0.25, 0.25]) {
+    addMesh(deck, new THREE.BoxGeometry(0.032, 0.026, 0.66), matAlumDark, [rx, 0.512, 0]);
   }
   // Main aluminum extrusion deck plate (0.70m x 0.70m, y: 0.524 -> 0.548)
-  addMesh(root, new RoundedBoxGeometry(0.7, 0.024, 0.7, 2, 0.006), matAlum, [0, 0.536, 0]);
+  addMesh(deck, new RoundedBoxGeometry(0.7, 0.024, 0.7, 2, 0.006), matAlum, [0, 0.536, 0]).name = 'DeckPlate_700mm';
   // Perimeter extrusion rail trim
   const railXGeo = new THREE.BoxGeometry(0.704, 0.03, 0.022);
   const railZGeo = new THREE.BoxGeometry(0.022, 0.03, 0.704);
   for (const s of [-1, 1]) {
-    addMesh(root, railXGeo, matAlumDark, [0, 0.538, s * 0.342]);
-    addMesh(root, railZGeo, matAlumDark, [s * 0.342, 0.538, 0]);
+    addMesh(deck, railXGeo, matAlumDark, [0, 0.538, s * 0.342]);
+    addMesh(deck, railZGeo, matAlumDark, [s * 0.342, 0.538, 0]);
   }
 
   // Deck payloads: low-profile rear/side layout leaving front & center completely unobstructed
   // Industrial PC (rear-left, low finned aluminum heatsink top, max y <= 0.605m)
-  addMesh(root, new RoundedBoxGeometry(0.19, 0.052, 0.16, 2, 0.008), matDarkFrame, [-0.21, 0.574, -0.2]);
+  addMesh(root, new RoundedBoxGeometry(0.19, 0.052, 0.16, 2, 0.008), matDarkFrame, [-0.21, 0.574, -0.2]).name = 'IndustrialPC';
   for (let i = -2; i <= 2; i++) {
     addMesh(root, new THREE.BoxGeometry(0.17, 0.008, 0.012), matAlum, [-0.21, 0.604, -0.2 + i * 0.026], [0, 0, 0], false);
   }
   // USRP RF Box (rear-right, blue chassis + dual SMA ports + green LED, max y <= 0.602m)
-  addMesh(root, new RoundedBoxGeometry(0.18, 0.048, 0.15, 2, 0.008), matUsrpBlue, [-0.21, 0.572, 0.2]);
+  addMesh(root, new RoundedBoxGeometry(0.18, 0.048, 0.15, 2, 0.008), matUsrpBlue, [-0.21, 0.572, 0.2]).name = 'USRP_B210';
   addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [-0.115, 0.574, 0.165], [0, 0, Math.PI / 2], false);
   addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [-0.115, 0.574, 0.23], [0, 0, Math.PI / 2], false);
   addMesh(root, new THREE.SphereGeometry(0.007, 8, 8), matStatusGreen, [-0.118, 0.588, 0.2], [0, 0, 0], false);
   // Low-profile Battery Pack (rear center, max y <= 0.608m)
-  addMesh(root, new RoundedBoxGeometry(0.14, 0.058, 0.22, 2, 0.012), matCharcoal, [-0.25, 0.577, 0]);
+  addMesh(root, new RoundedBoxGeometry(0.14, 0.058, 0.22, 2, 0.012), matCharcoal, [-0.25, 0.577, 0]).name = 'BatteryPack';
   addMesh(root, new RoundedBoxGeometry(0.014, 0.014, 0.1, 1, 0.004), matStatusGreen, [-0.322, 0.585, 0], [0, 0, 0], false);
 
   // Onboard FPV camera mount (clear forward view from front edge of top deck)
   const cameraMount = new THREE.Object3D();
+  cameraMount.userData.exportExclude = true;
   cameraMount.position.set(0.36, 0.64, 0);
   root.add(cameraMount);
 
@@ -356,7 +405,7 @@ export function createUgvModel(terminalId, accentColor) {
 
   // Level 1: Base flange & fixed outer carbon barrel (y: 0.548 -> 0.625)
   addMesh(root, new THREE.CylinderGeometry(0.095, 0.105, 0.022, 24), matAlumDark, [mastX, 0.559, 0]);
-  addMesh(root, new THREE.CylinderGeometry(0.056, 0.06, 0.078, 20), matCarbon, [mastX, 0.604, 0]);
+  addMesh(root, new THREE.CylinderGeometry(0.056, 0.06, 0.078, 20), matCarbon, [mastX, 0.604, 0]).name = 'MastStage1';
   addMesh(root, new THREE.CylinderGeometry(0.064, 0.064, 0.02, 20), matAlumDark, [mastX, 0.64, 0]);
 
   // Nested telescoping sections (strictly terminate beneath turntable base)
@@ -366,8 +415,16 @@ export function createUgvModel(terminalId, accentColor) {
   const stage3Collar = addMesh(root, new THREE.CylinderGeometry(0.043, 0.043, 0.02, 18), matAlum, [mastX, 0.64, 0]);
   const stage4Rod = addMesh(root, new THREE.CylinderGeometry(0.027, 0.027, 1.0, 16), matAlum, [mastX, 0.62, 0]);
 
+  stage2Tube.name = 'MastStage2';
+  stage3Tube.name = 'MastStage3';
+  stage4Rod.name = 'MastStage4';
+  for (const part of [stage2Tube, stage2Collar, stage3Tube, stage3Collar]) {
+    part.userData.exportWhenHidden = true;
+  }
+
   // Level 2: Circular Azimuth Turntable (rotates 360° around Y with gimbal_yaw)
   const yawTurntable = new THREE.Group();
+  yawTurntable.name = 'AzimuthTurntable';
   yawTurntable.position.set(mastX, 0.88 - turntableOffsetBelowCenter, 0);
   root.add(yawTurntable);
 
@@ -393,6 +450,7 @@ export function createUgvModel(terminalId, accentColor) {
 
   // Level 4: Pitch Group (sits at y = turntableOffsetBelowCenter -> world y == lift_height)
   const pitchGroup = new THREE.Group();
+  pitchGroup.name = 'PitchYoke';
   pitchGroup.position.set(0, turntableOffsetBelowCenter, 0);
   yawTurntable.add(pitchGroup);
 
@@ -400,7 +458,7 @@ export function createUgvModel(terminalId, accentColor) {
   const panelW = 0.46;
   const panelH = 0.36;
   const panelT = 0.035;
-  addMesh(pitchGroup, new RoundedBoxGeometry(panelT, panelH, panelW, 2, 0.008), matAlum, [0, 0, 0]);
+  addMesh(pitchGroup, new RoundedBoxGeometry(panelT, panelH, panelW, 2, 0.008), matAlum, [0, 0, 0]).name = 'PhasedArrayPanel';
   const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(panelW - 0.024, panelH - 0.024), matArrayFront);
   frontFace.rotation.y = Math.PI / 2;
   frontFace.position.set(panelT / 2 + 0.002, 0, 0);
@@ -417,6 +475,7 @@ export function createUgvModel(terminalId, accentColor) {
 
   // Exact beam anchor at the center of the front radiating face
   const beamAnchor = new THREE.Object3D();
+  beamAnchor.userData.exportExclude = true;
   beamAnchor.position.copy(frontFace.position);
   pitchGroup.add(beamAnchor);
 
@@ -551,7 +610,7 @@ export function createUgvModel(terminalId, accentColor) {
 
     const steerAlpha = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
     if (Math.abs(yawRateRad) > 0.12 && Math.abs(speed) < 0.22) {
-      const toe = 0.56;
+      const toe = Math.atan2(0.1935, 0.243);
       for (const u of wheelUnits) {
         const target = -u.end * u.side * toe;
         u.steerGroup.rotation.y += (target - u.steerGroup.rotation.y) * steerAlpha;
@@ -577,7 +636,7 @@ export function createUgvModel(terminalId, accentColor) {
     tag.update(t.terminal_id, t.task_state, t.battery_pct, accentColor);
   };
 
-  return { root, cameraMount, beamAnchor, applyTelemetry };
+  return { root, cameraMount, beamAnchor, applyTelemetry, chassisReady };
 }
 
 export function createDogModel() {

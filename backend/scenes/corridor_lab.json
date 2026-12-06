@@ -1,98 +1,193 @@
 {
   "scene_id": "corridor_lab",
-  "name": "科研楼标准走廊",
-  "description": "40m × 15m 科研楼走廊、两侧实验室玻璃门、结构立柱、转角盲区、电梯厅与狭窄门厅",
-  "width": 40.0,
-  "height": 15.0,
+  "name": "科研楼 1F 标准走廊",
+  "description": "40 × 15 m 科研楼局部。3.50 m 净宽主廊、双电梯门厅、薄隔墙实验室、犬用设备窄道和东端 L 型盲区。",
+  "width": 40,
+  "height": 15,
   "grid_resolution": 0.5,
+  "architecture": {
+    "ceiling_z": 3,
+    "fixture_spacing": 3,
+    "ceiling_zones": [
+      "west_lobby",
+      "main_corridor",
+      "east_return"
+    ],
+    "exit_signs": [
+      { "x": 1.006, "y": 7.5, "heading": 90, "arrow": "←" },
+      { "x": 38.72, "y": 7.5, "heading": -90, "arrow": "→" },
+      { "x": 38.72, "y": 11.7, "heading": -90, "arrow": "↑" }
+    ]
+  },
   "floors": [
-    { "floor_id": "1F", "floor_idx": 0, "name": "1F 科研走廊", "elevation_z": 0.0 }
+    { "floor_id": "1F", "floor_idx": 0, "name": "1F 科研走廊", "elevation_z": 0 }
   ],
   "zones": [
-    {
-      "id": "main_corridor",
-      "floor_idx": 0,
-      "terrain": "FLAT_ROAD",
-      "x": 1.0, "y": 4.0, "w": 38.0, "h": 7.0,
-      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "主走廊"
-    },
-    {
-      "id": "west_lobby",
-      "floor_idx": 0,
-      "terrain": "FLAT_ROAD",
-      "x": 1.0, "y": 1.0, "w": 9.0, "h": 13.0,
-      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "电梯厅"
-    },
-    {
-      "id": "east_bay",
-      "floor_idx": 0,
-      "terrain": "FLAT_ROAD",
-      "x": 30.0, "y": 1.0, "w": 9.0, "h": 13.0,
-      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "东侧转角盲区"
-    },
-    {
-      "id": "narrow_alcove",
-      "floor_idx": 0,
-      "terrain": "NARROW_PASS",
-      "x": 18.0, "y": 11.0, "w": 6.0, "h": 3.0,
-      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "狭窄设备间门厅（仅机器狗）"
-    },
-    {
-      "id": "charging_zone",
-      "floor_idx": 0,
-      "terrain": "CHARGING_ZONE",
-      "x": 1.5, "y": 6.0, "w": 2.5, "h": 3.0,
-      "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "墙边充电区"
-    }
+    { "id": "west_lobby", "floor_idx": 0, "terrain": "FLAT_ROAD", "x": 1, "y": 4, "w": 7, "h": 7, "z_start": 0, "z_end": 0, "label": "西端双电梯门厅" },
+    { "id": "main_corridor", "floor_idx": 0, "terrain": "FLAT_ROAD", "x": 8, "y": 5.75, "w": 30.75, "h": 3.5, "z_start": 0, "z_end": 0, "label": "主科研走廊" },
+    { "id": "east_return", "floor_idx": 0, "terrain": "FLAT_ROAD", "x": 35.25, "y": 9.25, "w": 3.5, "h": 5, "z_start": 0, "z_end": 0, "label": "东端 L 型转角" },
+    { "id": "narrow_alcove", "floor_idx": 0, "terrain": "NARROW_PASS", "x": 19.6, "y": 9.25, "w": 1.1, "h": 3.9, "z_start": 0, "z_end": 0, "label": "设备间窄道（机器狗）" },
+    { "id": "charging_zone", "floor_idx": 0, "terrain": "CHARGING_ZONE", "x": 1.1, "y": 9.35, "w": 2, "h": 1.5, "z_start": 0, "z_end": 0, "label": "墙边充电对接区" },
+    { "id": "lab101", "floor_idx": 0, "terrain": "OBSTACLE", "x": 8, "y": 0.5, "w": 9.7, "h": 5.05, "z_start": 0, "z_end": 0, "label": "Lab-101 通信实验室" },
+    { "id": "lab102", "floor_idx": 0, "terrain": "OBSTACLE", "x": 17.9, "y": 0.5, "w": 9.75, "h": 5.05, "z_start": 0, "z_end": 0, "label": "Lab-102 射频实验室" },
+    { "id": "lab103", "floor_idx": 0, "terrain": "OBSTACLE", "x": 27.85, "y": 0.5, "w": 7.2, "h": 5.05, "z_start": 0, "z_end": 0, "label": "Lab-103 测试间" },
+    { "id": "meeting", "floor_idx": 0, "terrain": "OBSTACLE", "x": 8, "y": 9.45, "w": 11.4, "h": 4.8, "z_start": 0, "z_end": 0, "label": "开放会议室" },
+    { "id": "equipment", "floor_idx": 0, "terrain": "OBSTACLE", "x": 20.9, "y": 9.45, "w": 14.15, "h": 4.8, "z_start": 0, "z_end": 0, "label": "南侧设备间" },
+    { "id": "service_end", "floor_idx": 0, "terrain": "OBSTACLE", "x": 19.6, "y": 13.15, "w": 1.1, "h": 1.1, "z_start": 0, "z_end": 0, "label": "设备窄道末端" },
+    { "id": "meeting_threshold", "floor_idx": 0, "terrain": "OBSTACLE", "x": 15.95, "y": 9.25, "w": 1.4, "h": 0.2, "render": false },
+    { "id": "device_left_clearance", "floor_idx": 0, "terrain": "OBSTACLE", "x": 19.6, "y": 9.5, "w": 0.36, "h": 3.65, "render": false },
+    { "id": "device_end_clearance", "floor_idx": 0, "terrain": "OBSTACLE", "x": 19.96, "y": 13, "w": 0.74, "h": 0.15, "render": false }
   ],
   "portals": [],
   "structures": [
-    { "type": "wall", "floor_idx": 0, "x": 0.0, "y": 0.0, "w": 40.0, "h": 0.5, "z": 0.0, "height_z": 3.2, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 0.0, "y": 14.5, "w": 40.0, "h": 0.5, "z": 0.0, "height_z": 3.2, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 0.0, "y": 0.5, "w": 0.5, "h": 14.0, "z": 0.0, "height_z": 3.2, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 39.5, "y": 0.5, "w": 0.5, "h": 14.0, "z": 0.0, "height_z": 3.2, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 10.0, "y": 0.5, "w": 20.0, "h": 3.2, "z": 0.0, "height_z": 3.0, "blocks": true, "label": "北侧实验室" },
-    { "type": "glass_door", "floor_idx": 0, "x": 12.5, "y": 3.7, "w": 4.0, "h": 0.25, "z": 0.0, "height_z": 2.5, "blocks": false, "label": "Lab-101 玻璃门" },
-    { "type": "glass_door", "floor_idx": 0, "x": 22.5, "y": 3.7, "w": 4.0, "h": 0.25, "z": 0.0, "height_z": 2.5, "blocks": false, "label": "Lab-102 玻璃门" },
-    { "type": "wall", "floor_idx": 0, "x": 10.0, "y": 11.3, "w": 7.8, "h": 3.2, "z": 0.0, "height_z": 3.0, "blocks": true, "label": "南侧机房A" },
-    { "type": "wall", "floor_idx": 0, "x": 24.2, "y": 11.3, "w": 5.8, "h": 3.2, "z": 0.0, "height_z": 3.0, "blocks": true, "label": "南侧机房B" },
-    { "type": "glass_door", "floor_idx": 0, "x": 12.0, "y": 11.05, "w": 3.5, "h": 0.25, "z": 0.0, "height_z": 2.5, "blocks": false },
-    { "type": "pillar", "floor_idx": 0, "x": 15.0, "y": 6.8, "w": 0.9, "h": 0.9, "z": 0.0, "height_z": 3.2, "blocks": true },
-    { "type": "pillar", "floor_idx": 0, "x": 25.0, "y": 6.8, "w": 0.9, "h": 0.9, "z": 0.0, "height_z": 3.2, "blocks": true },
-    { "type": "charging_pile", "floor_idx": 0, "x": 0.6, "y": 6.8, "w": 0.7, "h": 1.4, "z": 0.0, "height_z": 1.6, "blocks": false, "label": "充电桩" }
+    { "type": "wall", "floor_idx": 0, "x": 0.76, "y": 3.8, "w": 0.24, "h": 7.44, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 0.76, "y": 11, "w": 7.24, "h": 0.24, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 8, "y": 0.26, "w": 27.25, "h": 0.24, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 7.76, "y": 0.26, "w": 0.24, "h": 3.54, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 35.01, "y": 0.26, "w": 0.24, "h": 5.29, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 35.25, "y": 5.51, "w": 3.74, "h": 0.24, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 38.75, "y": 5.51, "w": 0.24, "h": 8.98, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 8, "y": 14.25, "w": 27.25, "h": 0.24, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 35.05, "y": 9.45, "w": 0.2, "h": 4.8, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 17.7, "y": 0.5, "w": 0.2, "h": 5.05, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 27.65, "y": 0.5, "w": 0.2, "h": 5.05, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 19.4, "y": 9.45, "w": 0.2, "h": 4.8, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 20.7, "y": 9.45, "w": 0.2, "h": 4.8, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 7.8, "y": 9.25, "w": 0.2, "h": 5, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 7.8, "y": 4, "w": 0.2, "h": 1.75, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 1, "y": 3.8, "w": 1.05, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "elevator_door", "floor_idx": 0, "x": 2.05, "y": 3.8, "w": 1.5, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": true, "corridor_face": 1, "label": "客梯 01" },
+    { "type": "wall", "floor_idx": 0, "x": 2.05, "y": 3.8, "w": 1.5, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 3.55, "y": 3.8, "w": 1.1, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "elevator_door", "floor_idx": 0, "x": 4.65, "y": 3.8, "w": 1.5, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": true, "corridor_face": 1, "label": "客梯 02" },
+    { "type": "wall", "floor_idx": 0, "x": 4.65, "y": 3.8, "w": 1.5, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 6.15, "y": 3.8, "w": 1.85, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "wall", "floor_idx": 0, "x": 8, "y": 5.55, "w": 2, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "wall", "floor_idx": 0, "x": 10, "y": 5.55, "w": 2.8, "h": 0.2, "z": 0, "height_z": 1, "blocks": true, "corridor_face": 1 },
+    { "type": "high_window", "floor_idx": 0, "x": 10, "y": 5.55, "w": 2.8, "h": 0.2, "z": 1, "height_z": 1.4, "blocks": true, "corridor_face": 1, "label": "Lab-101 观测窗" },
+    { "type": "wall", "floor_idx": 0, "x": 10, "y": 5.55, "w": 2.8, "h": 0.2, "z": 2.4, "height_z": 0.6, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 12.8, "y": 5.55, "w": 0.45, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "lab_door", "floor_idx": 0, "x": 13.25, "y": 5.55, "w": 1.5, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": true, "corridor_face": 1, "label": "Lab-101 通信实验室" },
+    { "type": "wall", "floor_idx": 0, "x": 13.25, "y": 5.55, "w": 1.5, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 14.75, "y": 5.55, "w": 3.45, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "wall", "floor_idx": 0, "x": 18.2, "y": 5.55, "w": 2.55, "h": 0.2, "z": 0, "height_z": 1, "blocks": true, "corridor_face": 1 },
+    { "type": "high_window", "floor_idx": 0, "x": 18.2, "y": 5.55, "w": 2.55, "h": 0.2, "z": 1, "height_z": 1.4, "blocks": true, "corridor_face": 1, "label": "Lab-102 观测窗" },
+    { "type": "wall", "floor_idx": 0, "x": 18.2, "y": 5.55, "w": 2.55, "h": 0.2, "z": 2.4, "height_z": 0.6, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 20.75, "y": 5.55, "w": 5, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "lab_door", "floor_idx": 0, "x": 25.75, "y": 5.55, "w": 1.5, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": true, "corridor_face": 1, "label": "Lab-102 射频实验室" },
+    { "type": "wall", "floor_idx": 0, "x": 25.75, "y": 5.55, "w": 1.5, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 27.25, "y": 5.55, "w": 1.15, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "wall", "floor_idx": 0, "x": 28.4, "y": 5.55, "w": 2.7, "h": 0.2, "z": 0, "height_z": 1, "blocks": true, "corridor_face": 1 },
+    { "type": "high_window", "floor_idx": 0, "x": 28.4, "y": 5.55, "w": 2.7, "h": 0.2, "z": 1, "height_z": 1.4, "blocks": true, "corridor_face": 1, "label": "Lab-103 观测窗" },
+    { "type": "wall", "floor_idx": 0, "x": 28.4, "y": 5.55, "w": 2.7, "h": 0.2, "z": 2.4, "height_z": 0.6, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 31.1, "y": 5.55, "w": 0.5, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "lab_door", "floor_idx": 0, "x": 31.6, "y": 5.55, "w": 1.5, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": true, "corridor_face": 1, "label": "Lab-103 测试间" },
+    { "type": "wall", "floor_idx": 0, "x": 31.6, "y": 5.55, "w": 1.5, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 33.1, "y": 5.55, "w": 2.15, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": 1 },
+    { "type": "wall", "floor_idx": 0, "x": 8, "y": 9.25, "w": 2.2, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "wall", "floor_idx": 0, "x": 10.2, "y": 9.25, "w": 2.7, "h": 0.2, "z": 0, "height_z": 0.05, "blocks": true, "corridor_face": -1 },
+    { "type": "glass_partition", "floor_idx": 0, "x": 10.2, "y": 9.25, "w": 2.7, "h": 0.2, "z": 0.05, "height_z": 2.4, "blocks": true, "corridor_face": -1, "label": "会议室" },
+    { "type": "wall", "floor_idx": 0, "x": 10.2, "y": 9.25, "w": 2.7, "h": 0.2, "z": 2.4499999999999997, "height_z": 0.55, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 12.9, "y": 9.25, "w": 0.2, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "wall", "floor_idx": 0, "x": 13.1, "y": 9.25, "w": 2.2, "h": 0.2, "z": 0, "height_z": 0.05, "blocks": true, "corridor_face": -1 },
+    { "type": "glass_partition", "floor_idx": 0, "x": 13.1, "y": 9.25, "w": 2.2, "h": 0.2, "z": 0.05, "height_z": 2.4, "blocks": true, "corridor_face": -1, "label": "会议室" },
+    { "type": "wall", "floor_idx": 0, "x": 13.1, "y": 9.25, "w": 2.2, "h": 0.2, "z": 2.4499999999999997, "height_z": 0.55, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 15.3, "y": 9.25, "w": 0.65, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "open_door", "floor_idx": 0, "x": 15.95, "y": 9.25, "w": 1.4, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": false, "corridor_face": -1, "label": "会议室" },
+    { "type": "wall", "floor_idx": 0, "x": 15.95, "y": 9.25, "w": 1.4, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 17.35, "y": 9.25, "w": 0.25, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "wall", "floor_idx": 0, "x": 17.6, "y": 9.25, "w": 0.8, "h": 0.2, "z": 0, "height_z": 0.56, "blocks": true, "corridor_face": -1 },
+    { "type": "fire_cabinet", "floor_idx": 0, "x": 17.6, "y": 9.25, "w": 0.8, "h": 0.2, "z": 0.56, "height_z": 0.92, "blocks": true, "corridor_face": -1, "label": "消火栓" },
+    { "type": "wall", "floor_idx": 0, "x": 17.6, "y": 9.25, "w": 0.8, "h": 0.2, "z": 1.48, "height_z": 1.52, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 18.4, "y": 9.25, "w": 1.2, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "open_door", "floor_idx": 0, "x": 19.6, "y": 9.25, "w": 1.1, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": false, "corridor_face": -1, "label": "设备过道" },
+    { "type": "wall", "floor_idx": 0, "x": 19.6, "y": 9.25, "w": 1.1, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 20.7, "y": 9.25, "w": 3.05, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "wall", "floor_idx": 0, "x": 23.75, "y": 9.25, "w": 0.7, "h": 0.2, "z": 0, "height_z": 0.78, "blocks": true, "corridor_face": -1 },
+    { "type": "electrical_cabinet", "floor_idx": 0, "x": 23.75, "y": 9.25, "w": 0.7, "h": 0.2, "z": 0.78, "height_z": 0.82, "blocks": true, "corridor_face": -1, "label": "配电箱" },
+    { "type": "wall", "floor_idx": 0, "x": 23.75, "y": 9.25, "w": 0.7, "h": 0.2, "z": 1.6, "height_z": 1.4, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 24.45, "y": 9.25, "w": 4.75, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "lab_door", "floor_idx": 0, "x": 29.2, "y": 9.25, "w": 1.5, "h": 0.2, "z": 0, "height_z": 2.2, "blocks": true, "corridor_face": -1, "label": "设备间" },
+    { "type": "wall", "floor_idx": 0, "x": 29.2, "y": 9.25, "w": 1.5, "h": 0.2, "z": 2.2, "height_z": 0.8, "blocks": false },
+    { "type": "wall", "floor_idx": 0, "x": 30.7, "y": 9.25, "w": 4.55, "h": 0.2, "z": 0, "height_z": 3, "blocks": true, "corridor_face": -1 },
+    { "type": "end_window", "floor_idx": 0, "x": 35.25, "y": 14.25, "w": 3.5, "h": 0.24, "z": 0, "height_z": 2.86, "blocks": true, "corridor_face": -1, "label": "东端采光窗" },
+    { "type": "wall", "floor_idx": 0, "x": 35.25, "y": 14.25, "w": 3.5, "h": 0.24, "z": 2.86, "height_z": 0.14, "blocks": false },
+    { "type": "pillar", "floor_idx": 0, "x": 9.275, "y": 5.3, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 9.275, "y": 9.25, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 15.275, "y": 5.3, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 15.275, "y": 9.25, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 21.275, "y": 5.3, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 27.275, "y": 5.3, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 27.275, "y": 9.25, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 33.275, "y": 5.3, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 33.275, "y": 9.25, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 21.275, "y": 9.25, "w": 0.45, "h": 0.45, "z": 0, "height_z": 3, "blocks": true },
+    { "type": "bench", "floor_idx": 0, "x": 10.4, "y": 3.6, "w": 2.2, "h": 0.65, "z": 0, "height_z": 0.84, "blocks": false },
+    { "type": "bench", "floor_idx": 0, "x": 14, "y": 2.1, "w": 2.8, "h": 0.7, "z": 0, "height_z": 0.84, "blocks": false },
+    { "type": "bench", "floor_idx": 0, "x": 18.6, "y": 3.7, "w": 2.25, "h": 0.65, "z": 0, "height_z": 0.84, "blocks": false },
+    { "type": "bench", "floor_idx": 0, "x": 30, "y": 3.55, "w": 2.4, "h": 0.68, "z": 0, "height_z": 0.84, "blocks": false },
+    { "type": "bench", "floor_idx": 0, "x": 12.1, "y": 11.1, "w": 3.4, "h": 1.25, "z": 0, "height_z": 0.84, "blocks": false },
+    { "type": "charging_pile", "floor_idx": 0, "x": 1.3475, "y": 9.945, "w": 0.405, "h": 0.31, "z": 0, "height_z": 0.378, "blocks": true, "label": "西墙 UMR 接触式充电桩" }
   ],
   "spawns": {
-    "ugv_01": { "x": 4.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
-    "ugv_02": { "x": 7.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
-    "dog_01": { "x": 4.5, "y": 5.2, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+    "ugv_01": {
+      "x": 4.5,
+      "y": 7.5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    "ugv_02": {
+      "x": 5.35,
+      "y": 9.85,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    "dog_01": {
+      "x": 4.5,
+      "y": 5.05,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
   },
   "charging_points": [
-    { "id": "CHG_1F", "name": "1F 墙边充电桩", "x": 2.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+    { "id": "CHG_1F", "name": "西墙充电位", "x": 2.3, "y": 9.35, "z": 0, "yaw": 0, "floor_idx": 0 }
   ],
   "preset_obstacle": {
     "id": "OBS_CORRIDOR",
-    "name": "走廊临时纸箱障碍",
-    "x": 20.0,
-    "y": 6.2,
-    "w": 1.6,
-    "h": 2.4,
-    "z": 0.0,
+    "name": "走廊南侧临时箱",
+    "x": 22.25,
+    "y": 8.55,
+    "w": 1.2,
+    "h": 0.8,
+    "z": 0,
     "floor_idx": 0
   },
   "waypoints": [
-    { "point_id": "P01", "name": "1F_电梯厅起点", "x": 5.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P02", "name": "Lab101_门前", "x": 14.0, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P03", "name": "走廊中段", "x": 20.5, "y": 8.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P04", "name": "Lab102_门前", "x": 26.5, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P05", "name": "东侧北盲区_A", "x": 35.0, "y": 2.8, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P06", "name": "东侧南盲区_B", "x": 35.0, "y": 12.2, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P07", "name": "狭窄设备间(仅狗)", "x": 21.0, "y": 12.6, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "terrain": "NARROW_PASS" },
-    { "point_id": "P08", "name": "电梯厅北角", "x": 5.5, "y": 2.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" }
+    { "point_id": "P01", "name": "电梯厅起点", "x": 5.5, "y": 7.5, "z": 0, "yaw": 0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P02", "name": "Lab-101 门前", "x": 14, "y": 6.65, "z": 0, "yaw": -90, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P03", "name": "主廊会车段", "x": 20.5, "y": 7.5, "z": 0, "yaw": 0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P04", "name": "Lab-102 门前", "x": 26.5, "y": 6.65, "z": 0, "yaw": -90, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P05", "name": "东端转角前", "x": 33.75, "y": 7.5, "z": 0, "yaw": 0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P06", "name": "转角后采光窗前", "x": 37, "y": 12.25, "z": 0, "yaw": 90, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P07", "name": "狭窄设备过道（仅狗）", "x": 20.25, "y": 12.65, "z": 0, "yaw": 90, "floor_idx": 0, "terrain": "NARROW_PASS" },
+    { "point_id": "P08", "name": "电梯厅北侧", "x": 5.5, "y": 4.95, "z": 0, "yaw": 0, "floor_idx": 0, "terrain": "FLAT_ROAD" }
+  ],
+  "dual_align_route": [
+    [
+      6,
+      6.25
+    ],
+    [
+      13,
+      6.25
+    ],
+    [
+      17,
+      6.65
+    ]
   ],
   "templates": [
     {
@@ -102,9 +197,48 @@
       "task_type": "WAYPOINT_DWELL",
       "loop_count": 1,
       "waypoints": [
-        { "point_id": "P02", "name": "Lab101_门前", "x": 14.0, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.1, "gimbal_yaw": 45.0 } },
-        { "point_id": "P04", "name": "Lab102_门前", "x": 26.5, "y": 5.2, "z": 0.0, "yaw": -90.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.4, "gimbal_yaw": -60.0 } },
-        { "point_id": "P06", "name": "东侧南盲区_B", "x": 35.0, "y": 12.2, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 3, "action": { "lift_height": 1.8, "gimbal_yaw": 120.0 } }
+        {
+          "point_id": "P02",
+          "name": "Lab-101 门前",
+          "x": 14,
+          "y": 6.65,
+          "z": 0,
+          "yaw": -90,
+          "floor_idx": 0,
+          "dwell_sec": 4,
+          "action": {
+            "lift_height": 2.1,
+            "gimbal_yaw": 45
+          }
+        },
+        {
+          "point_id": "P04",
+          "name": "Lab-102 门前",
+          "x": 26.5,
+          "y": 6.65,
+          "z": 0,
+          "yaw": -90,
+          "floor_idx": 0,
+          "dwell_sec": 4,
+          "action": {
+            "lift_height": 2.5,
+            "gimbal_yaw": -60
+          }
+        },
+        {
+          "point_id": "P06",
+          "name": "转角后采光窗前",
+          "x": 37,
+          "y": 12.25,
+          "z": 0,
+          "yaw": 90,
+          "floor_idx": 0,
+          "dwell_sec": 3,
+          "action": {
+            "lift_height": 1.8,
+            "gimbal_yaw": 120
+          }
+        }
       ]
     },
     {
@@ -114,21 +248,33 @@
       "task_type": "ROUTE_PATROL",
       "loop_count": 2,
       "waypoints": [
-        { "point_id": "P01", "name": "1F_电梯厅起点", "x": 5.5, "y": 7.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
-        { "point_id": "P05", "name": "东侧北盲区_A", "x": 35.0, "y": 2.8, "z": 0.0, "yaw": 180.0, "floor_idx": 0, "dwell_sec": 1 },
-        { "point_id": "P06", "name": "东侧南盲区_B", "x": 35.0, "y": 12.2, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 1 }
+        { "point_id": "P01", "name": "电梯厅起点", "x": 5.5, "y": 7.5, "z": 0, "yaw": 0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P05", "name": "东端转角前", "x": 33.75, "y": 7.5, "z": 0, "yaw": 0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P06", "name": "转角后采光窗前", "x": 37, "y": 12.25, "z": 0, "yaw": 90, "floor_idx": 0, "dwell_sec": 1 }
       ]
     },
     {
       "template_id": "corridor_dog_avoid",
-      "name": "机器狗：走廊绕障巡检 + 窄间探查",
+      "name": "机器狗：走廊绕障巡检 + 窄道探查",
       "terminal_id": "dog_01",
       "task_type": "AVOIDANCE_PATROL",
       "loop_count": 1,
       "waypoints": [
-        { "point_id": "P02", "name": "Lab101_门前", "x": 14.0, "y": 5.2, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
-        { "point_id": "P04", "name": "Lab102_门前", "x": 26.5, "y": 5.2, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
-        { "point_id": "P07", "name": "狭窄设备间(仅狗)", "x": 21.0, "y": 12.6, "z": 0.0, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 3, "action": { "posture": "CROUCH" } }
+        { "point_id": "P02_DOG", "name": "Lab-101 侧向通行点", "x": 15.9, "y": 6.7, "z": 0, "yaw": 0, "floor_idx": 0, "terrain": "FLAT_ROAD", "dwell_sec": 1 },
+        { "point_id": "P04_DOG", "name": "Lab-102 侧向通行点", "x": 28.4, "y": 6.7, "z": 0, "yaw": 0, "floor_idx": 0, "terrain": "FLAT_ROAD", "dwell_sec": 1 },
+        {
+          "point_id": "P07",
+          "name": "狭窄设备过道（仅狗）",
+          "x": 20.25,
+          "y": 12.65,
+          "z": 0,
+          "yaw": 90,
+          "floor_idx": 0,
+          "dwell_sec": 3,
+          "action": {
+            "posture": "CROUCH"
+          }
+        }
       ]
     }
   ]

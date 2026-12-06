@@ -3,7 +3,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildObstacleMesh, buildSceneGroup, disposeGroup } from './sceneBuilder';
+import { createSceneTextures, disposeSceneTextures } from './sceneMaterials';
+import { applySceneLighting, createSceneLighting, fitSceneShadow } from './sceneLighting';
 import { createDogModel, createUgvModel } from './robotModels';
+import { downloadUgvGlb } from './exportUgvGlb';
 import { TERMINALS } from '../terminals';
 
 const MAX_TRAIL_POINTS = 450;
@@ -61,7 +64,7 @@ function createPulseMarker(colorHex) {
   return { group, wave, waveMat };
 }
 
-function createCoopBeam(solidOnLock = false) {
+function createCoopBeam(pairMode = false) {
   const positions = new Float32Array(6);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -71,7 +74,7 @@ function createCoopBeam(solidOnLock = false) {
     gapSize: 0.18,
     transparent: true,
     opacity: 0.92,
-    depthTest: !solidOnLock,
+    depthTest: !pairMode,
   });
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
@@ -84,10 +87,25 @@ function createCoopBeam(solidOnLock = false) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-  sprite.scale.set(1.65, 0.46, 1);
+  sprite.scale.set(pairMode ? 1.34 : 1.65, pairMode ? 0.38 : 0.46, 1);
 
   const group = new THREE.Group();
   group.add(line, sprite);
+  const cones = [];
+  if (pairMode) {
+    group.name = 'PairAlignmentBeam';
+    // The antenna anchor's local +X is the radiating face normal.
+    const coneGeometry = new THREE.ConeGeometry(0.25, 1, 24, 1, true);
+    coneGeometry.rotateZ(Math.PI / 2).translate(0.5, 0, 0);
+    const coneMaterial = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    cones.push(new THREE.Mesh(coneGeometry, coneMaterial), new THREE.Mesh(coneGeometry, coneMaterial));
+    group.add(...cones);
+  }
   group.visible = false;
 
   let lastText = '';
@@ -104,9 +122,13 @@ function createCoopBeam(solidOnLock = false) {
     const isWarn = mode === 'WARN';
     const isAligning = mode === 'ALIGNING';
     material.color.setHex(isWarn ? 0xef4444 : isAligning ? 0xf59e0b : 0x10b981);
-    material.gapSize = solidOnLock && mode === 'LOCKED' ? 0 : 0.18;
+    material.gapSize = pairMode && !isWarn ? 0 : 0.18;
+    if (pairMode) {
+      material.opacity = isWarn ? 0.92 : 0.72;
+      cones[0].material.color.copy(material.color);
+    }
 
-    sprite.position.set((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 + 0.34, (p1[2] + p2[2]) / 2);
+    sprite.position.set((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 + (pairMode ? 0.64 : 0.34), (p1[2] + p2[2]) / 2);
     const label = `${distM.toFixed(1)} m${isWarn ? ' !' : ''}`;
     const key = `${label}|${mode}`;
     if (key !== lastText) {
@@ -133,7 +155,7 @@ function createCoopBeam(solidOnLock = false) {
     group.visible = true;
   };
 
-  return { group, update };
+  return { group, update, cones };
 }
 
 export default function SceneViewport({
@@ -155,8 +177,11 @@ export default function SceneViewport({
 }) {
   const is2D = viewMode === '2D';
   const firstPerson = viewMode === 'FPV';
+  const obstacleKey = JSON.stringify(obstacles || []);
 
   const [cutaway, setCutaway] = useState(true);
+  const [enhanced, setEnhanced] = useState(false);
+  const [exportStatus, setExportStatus] = useState(null);
   const [followTarget, setFollowTarget] = useState(null);
   useEffect(() => {
     setFollowTarget((current) => (current ? selectedTerminal : null));
@@ -216,6 +241,19 @@ export default function SceneViewport({
     };
   };
 
+  const handleExportUgv = async () => {
+    const id = selectedTerminal === 'ugv_02' ? 'ugv_02' : 'ugv_01';
+    const model = threeRef.current?.models[id];
+    if (!model) return;
+    setExportStatus('pending');
+    try {
+      const official = await downloadUgvGlb(model, id);
+      setExportStatus(official ? null : 'fallback');
+    } catch {
+      setExportStatus('failed');
+    }
+  };
+
   const handleFocusOverview = () => {
     setFollowTarget(null);
     const sd = stateRef.current.sceneData;
@@ -249,7 +287,7 @@ export default function SceneViewport({
     });
   };
 
-  // Initialize Three.js once (bright architectural lighting + RoomEnvironment + smooth 60Hz loop)
+  // Renderer, lighting and texture resources live for the lifetime of the viewport.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -258,18 +296,23 @@ export default function SceneViewport({
     scene.background = new THREE.Color(0xf0f4f8);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
     container.appendChild(renderer.domElement);
 
     // Subtle studio reflection environment for crisp metallic & architectural readability
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTex;
+    const room = new RoomEnvironment();
+    const environment = pmrem.fromScene(room, 0.04);
+    scene.environment = environment.texture;
+    room.dispose();
+    pmrem.dispose();
+    const textures = createSceneTextures();
 
     const perspCam = new THREE.PerspectiveCamera(44, 1, 0.1, 260);
     const orthoCam = new THREE.OrthographicCamera(-25, 25, 15, -15, 0.1, 200);
@@ -283,25 +326,7 @@ export default function SceneViewport({
     controls.maxDistance = 95;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
 
-    // Bright modern daylight architectural lighting
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8e0e8, 0.85);
-    scene.add(hemiLight);
-
-    const dirLight = new THREE.DirectionalLight(0xfffdf8, 1.05);
-    dirLight.position.set(26, 44, 24);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(2048, 2048);
-    dirLight.shadow.bias = -0.0005;
-    dirLight.shadow.normalBias = 0.03;
-    dirLight.shadow.camera.left = -46;
-    dirLight.shadow.camera.right = 46;
-    dirLight.shadow.camera.top = 46;
-    dirLight.shadow.camera.bottom = -46;
-    scene.add(dirLight);
-
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.32);
-    fillLight.position.set(-22, 20, -18);
-    scene.add(fillLight);
+    const lighting = createSceneLighting(scene);
 
     const sceneHolder = new THREE.Group();
     const obstacleGroup = new THREE.Group();
@@ -315,7 +340,8 @@ export default function SceneViewport({
       const model = isUgv ? createUgvModel(id, color) : createDogModel();
       model.root.visible = false;
       scene.add(model.root);
-      return { id, model, isUgv, color };
+      const statusTag = model.root.children.find((child) => child.isSprite);
+      return { id, model, isUgv, color, statusTag };
     });
     const models = Object.fromEntries(robotDefs.map(({ id, model }) => [id, model]));
     const ugv = models.ugv_01;
@@ -343,6 +369,8 @@ export default function SceneViewport({
     const coopBeam = createCoopBeam();
     const pairBeam = createCoopBeam(true);
     pathGroup.add(coopBeam.group, pairBeam.group);
+    const pairAnchors = [ugv.beamAnchor, models.ugv_02.beamAnchor];
+    pairAnchors.forEach((anchor, index) => { anchor.name = `PairAntenna${index + 1}`; });
 
     // Smooth visual pose states for 60Hz interpolation
     const visualStates = {};
@@ -433,12 +461,15 @@ export default function SceneViewport({
       fpvCam,
       activeCam: perspCam,
       controls,
+      lighting,
+      textures,
       sceneHolder,
       obstacleGroup,
       pathGroup,
       draftGroup,
       floorGroups: {},
       pathBuffers,
+      models,
       visualStates,
       flyAnim: null,
       lastFollowPos: null,
@@ -454,6 +485,8 @@ export default function SceneViewport({
     let rafId = 0;
     let prevTime = performance.now();
     let prevCameraKey = '';
+    let previousShadowTime = 0;
+    const shadowPoses = new Map();
     const tmpPos = new THREE.Vector3();
     const tmpQuat = new THREE.Quaternion();
     const tmpBeamStart = new THREE.Vector3();
@@ -602,14 +635,34 @@ export default function SceneViewport({
         models.ugv_02.beamAnchor.getWorldPosition(tmpPairEnd);
         const beamMode = pair.los_status === 'NLoS' ? 'WARN' : pair.is_aligned ? 'LOCKED' : 'ALIGNING';
         pairBeam.update(tmpBeamStart.toArray(), tmpPairEnd.toArray(), pair.distance_3d_m, beamMode);
+        const length = Math.min(pair.distance_3d_m * 0.42, 3.2);
+        pairBeam.cones.forEach((cone, index) => {
+          cone.visible = mode !== '2D' && length > 0;
+          if (!cone.visible) return;
+          cone.position.copy(index === 0 ? tmpBeamStart : tmpPairEnd);
+          pairAnchors[index].getWorldQuaternion(cone.quaternion);
+          cone.scale.setScalar(length);
+        });
       } else {
         pairBeam.group.visible = false;
       }
 
       // 2. Camera mode update (FPV / Smooth Fly-to / Soft Follow / Orbit)
-      for (const { id, model } of robotDefs) {
+      let shadowPoseChanged = false;
+      for (const { id, model, statusTag } of robotDefs) {
         const data = rawTel?.[id];
         model.root.visible = Boolean(data && (!sd || data.scene_id === sd.scene_id) && (mode !== 'FPV' || id !== selId));
+        statusTag.visible = mode !== 'FPV';
+        const visual = visualStates[id];
+        if (mode !== '2D') {
+          let key = '';
+          if (model.root.visible && visual) {
+            const { pose, lift_height, gimbal_yaw, gimbal_pitch } = visual;
+            key = `${pose.x.toFixed(2)}:${pose.y.toFixed(2)}:${pose.z.toFixed(2)}:${Math.round(pose.yaw)}:${Math.round(pose.pitch)}:${Math.round(pose.roll)}:${lift_height.toFixed(2)}:${Math.round(gimbal_yaw)}:${Math.round(gimbal_pitch)}`;
+          }
+          if (shadowPoses.get(id) !== key) shadowPoseChanged = true;
+          if (now - previousShadowTime >= 30) shadowPoses.set(id, key);
+        }
       }
       if (mode === 'FPV') {
         const model = models[selId] || ugv;
@@ -654,7 +707,13 @@ export default function SceneViewport({
         controls.update();
       }
 
-      renderer.render(scene, mode === 'FPV' ? fpvCam : t.activeCam);
+      if (shadowPoseChanged && now - previousShadowTime >= 30) {
+        renderer.shadowMap.needsUpdate = true;
+        previousShadowTime = now;
+      }
+      const camera = mode === 'FPV' ? fpvCam : t.activeCam;
+      if (lighting.sky.visible) lighting.sky.position.copy(camera.position);
+      renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(animate);
 
@@ -668,8 +727,11 @@ export default function SceneViewport({
       for (const group of [sceneHolder, obstacleGroup, pathGroup, draftGroup]) {
         disposeGroup(group);
       }
-      envTex.dispose();
-      pmrem.dispose();
+      disposeSceneTextures(textures);
+      environment.dispose();
+      lighting.sky.geometry.dispose();
+      lighting.sky.material.dispose();
+      lighting.sun.shadow.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -677,18 +739,41 @@ export default function SceneViewport({
     };
   }, []);
 
-  // Rebuild static scene geometry cleanly on sceneData / 2D / cutaway / FPV change
-  // FPV always enforces real architectural wall height regardless of 3D cutaway toggle
-  const effectiveCutaway = firstPerson ? false : cutaway;
+  useEffect(() => {
+    const t = threeRef.current;
+    if (!t) return;
+    const { renderer, lighting } = t;
+    const ratio = Math.min(window.devicePixelRatio || 1, enhanced && !is2D ? 1.5 : 1);
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+    const size = enhanced ? 2048 : 1536;
+    const shadow = lighting.sun.shadow;
+    if (shadow.mapSize.x !== size) {
+      shadow.mapSize.set(size, size);
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
+    renderer.shadowMap.needsUpdate = true;
+  }, [enhanced, is2D]);
+
+  // View changes reuse the static meshes. Only a different scene replaces them.
   useEffect(() => {
     const t = threeRef.current;
     if (!t || !sceneData) return;
 
     disposeGroup(t.sceneHolder);
-    const { root, floorGroups } = buildSceneGroup(sceneData, { is2D, cutaway: effectiveCutaway });
-    t.sceneHolder.add(root);
-    t.floorGroups = floorGroups;
-  }, [sceneData, is2D, effectiveCutaway]);
+    t.staticScene = buildSceneGroup(sceneData, t.textures);
+    t.sceneHolder.add(t.staticScene.root);
+    t.floorGroups = t.staticScene.floorGroups;
+    const bounds = new THREE.Box3().setFromObject(t.staticScene.root);
+    fitSceneShadow(t.lighting, sceneData, Math.min(0, bounds.min.y), Math.max(3, bounds.max.y));
+  }, [sceneData]);
+
+  useEffect(() => {
+    const t = threeRef.current;
+    if (!t?.staticScene) return;
+    t.staticScene.setView(viewMode, cutaway);
+    applySceneLighting(t.scene, t.renderer, t.lighting, sceneData.scene_id, viewMode);
+  }, [sceneData, viewMode, cutaway, is2D]);
 
   // Camera framing & smooth scene transition
   useEffect(() => {
@@ -697,9 +782,6 @@ export default function SceneViewport({
 
     t.controls.enabled = !firstPerson;
     t.pathGroup.visible = t.draftGroup.visible = !firstPerson;
-    t.sceneHolder.traverse((obj) => {
-      if (obj.userData.mapOverlay) obj.visible = !firstPerson;
-    });
 
     if (firstPerson) return;
 
@@ -756,21 +838,30 @@ export default function SceneViewport({
     Object.entries(t.floorGroups).forEach(([fIdx, group]) => {
       group.visible = activeFloor === 'ALL' || firstPerson ? true : Number(fIdx) === Number(activeFloor);
     });
-  }, [activeFloor, sceneData, viewMode, effectiveCutaway, firstPerson]);
+    t.renderer.shadowMap.needsUpdate = true;
+  }, [activeFloor, sceneData, firstPerson]);
 
   // Update dynamic obstacles
   useEffect(() => {
     const t = threeRef.current;
     if (!t) return;
     disposeGroup(t.obstacleGroup);
-    for (const obs of obstacles || []) {
-      const mesh = buildObstacleMesh(obs);
-      if (activeFloor !== 'ALL' && obs.floor_idx !== Number(activeFloor)) {
-        mesh.visible = false;
-      }
-      t.obstacleGroup.add(mesh);
+    for (const obs of JSON.parse(obstacleKey)) {
+      t.obstacleGroup.add(buildObstacleMesh(obs));
     }
-  }, [obstacles, activeFloor]);
+  }, [obstacleKey]);
+
+  useEffect(() => {
+    const t = threeRef.current;
+    if (!t) return;
+    for (const obstacle of t.obstacleGroup.children) {
+      obstacle.visible = activeFloor === 'ALL' || obstacle.userData.floorIdx === Number(activeFloor);
+      obstacle.traverse((obj) => {
+        if (obj.userData.planEdge) obj.visible = is2D;
+      });
+    }
+    t.renderer.shadowMap.needsUpdate = true;
+  }, [obstacleKey, activeFloor, is2D]);
 
   // Update draft waypoints markers
   useEffect(() => {
@@ -852,6 +943,27 @@ export default function SceneViewport({
                 {id} 视角
               </button>
             ))}
+          </div>
+        )}
+
+        {!is2D && (
+          <div className="hud-card" role="group" aria-label="渲染画质" style={{ display: 'flex', alignSelf: 'flex-start', gap: 5 }}>
+            <button aria-pressed={!enhanced} className={!enhanced ? 'active' : ''} onClick={() => setEnhanced(false)}>
+              基础档
+            </button>
+            <button aria-pressed={enhanced} className={enhanced ? 'active' : ''} onClick={() => setEnhanced(true)}>
+              增强档
+            </button>
+          </div>
+        )}
+
+        {!is2D && (
+          <div className="hud-card" style={{ alignSelf: 'flex-start' }}>
+            <button onClick={handleExportUgv} disabled={exportStatus === 'pending'}>
+              {exportStatus === 'pending' ? '正在导出 UMR…' : '导出 UMR 3D (.glb)'}
+            </button>
+            {exportStatus === 'fallback' && <span role="status"> 已导出备用底盘模型</span>}
+            {exportStatus === 'failed' && <span role="alert"> 导出失败，请重试</span>}
           </div>
         )}
 

@@ -4,7 +4,7 @@ import { RUN_STATES } from './CollectionPanel';
 
 const sources = { usrp_infra: '上位平台', vts_web: '仿真本地' };
 const types = {
-  dual_ugv_collect: '双车数据采集', 'navigation.goto': '上位导航', WAYPOINT_DWELL: '多点停泊',
+  dual_align_demo: '双车动态对准演示', dual_ugv_collect: '双车数据采集', 'navigation.goto': '上位导航', WAYPOINT_DWELL: '多点停泊',
   ROUTE_PATROL: '循环巡检', AVOIDANCE_PATROL: '避障巡检', TERRAIN_REACH: '复杂地形抵达',
   POSTURE_DEMO: '定点姿态', AUTO_CHARGE: '返航充电', ESCORT_TRACK: '定距跟随', RELAY_HANDOFF: '接力协同',
 };

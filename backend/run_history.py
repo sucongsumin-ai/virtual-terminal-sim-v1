@@ -12,6 +12,8 @@ from queue import Empty, Full, Queue
 from threading import Lock, RLock, Thread
 from uuid import uuid4
 
+from backend.engine.task_summary import clean_message
+
 
 ACTIVE = ("PLANNING", "LOWERING", "MOVING", "ALIGNING", "COLLECTING", "NEXT_POINT", "RUNNING", "AUTH_PENDING")
 
@@ -105,15 +107,16 @@ class RunHistory:
                 self.sampling_runs.add(run_id)
         return run_id
 
-    def transition(self, run_id, status, message="", summary=None):
+    def transition(self, run_id, status, message="", summary=None, *, task_id=None):
         if status not in ACTIVE:
             self.seal_samples(run_id)
         stamp = utc_now()
         with self.lock, self.db:
-            row = self.db.execute("SELECT status,started_at,task_type FROM runs WHERE run_id=? AND ended_at IS NULL",
+            row = self.db.execute("SELECT status,started_at,task_type,external_task_id FROM runs WHERE run_id=? AND ended_at IS NULL",
                                   (run_id,)).fetchone()
             if row is None:
                 return
+            message = clean_message(message, task_id or row["external_task_id"])
             if status not in ACTIVE:
                 elapsed = (datetime.fromisoformat(stamp) - datetime.fromisoformat(row["started_at"])).total_seconds()
                 data = {"duration_s": max(0, elapsed), "sample_count": 0, **(summary or {})}
@@ -130,6 +133,14 @@ class RunHistory:
                               FROM samples WHERE run_id=?)
                     """, (run_id,)).fetchone()
                     data.update(dict(metrics))
+                    duration = data.get("elapsed_sim_s", data["duration_s"])
+                    parts = [message, f"耗时 {duration:.1f}s", f"采样 {data['sample_count']} 条"]
+                    if data["los_ratio"] is not None:
+                        parts.append(f"视距占比 {data['los_ratio']:.0%}")
+                    if data["mean_alignment_error_deg"] is not None:
+                        parts.append(f"平均对齐误差 {data['mean_alignment_error_deg']:.2f}°")
+                    message = " · ".join(part for part in parts if part)
+                data["message"] = clean_message(data.get("message") or message, task_id or row["external_task_id"])
                 self.db.execute("UPDATE runs SET status=?,ended_at=?,summary=? WHERE run_id=?",
                                 (status, stamp, json.dumps(data), run_id))
             else:
@@ -242,8 +253,11 @@ class RunHistory:
         if row is None:
             return None, 0
         data = self._record(row)
-        data["events"] = [dict(event) for event in db.execute(
-            "SELECT timestamp,status,message FROM events WHERE run_id=? ORDER BY id", (run_id,))]
+        data["events"] = [{**dict(event), "message": clean_message(event["message"], data["external_task_id"])}
+                          for event in db.execute(
+                              "SELECT timestamp,status,message FROM events WHERE run_id=? ORDER BY id", (run_id,))]
+        if data["events"] and data["ended_at"] is not None:
+            data["summary"].setdefault("message", data["events"][-1]["message"])
         data["sample_count"], cutoff = db.execute(
             "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM samples WHERE run_id=?", (run_id,)).fetchone()
         return data, cutoff

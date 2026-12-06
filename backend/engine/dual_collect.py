@@ -1,13 +1,12 @@
 """Local paired navigation and simulated channel measurement sampling."""
 
 import sqlite3
-from math import hypot
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from backend.engine.antenna_alignment import PAIR_IDS
-from backend.engine.pathfinder import TerrainUnreachableError, find_path
+from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.terminal import MOVING_LIFT_MAX_M
 from backend.models import TaskRequest, TaskState, TaskType, WaypointInput
 from backend.run_history import utc_now
@@ -95,11 +94,8 @@ class DualCollect:
                 if self.request.mode == "mobile" and index and getattr(self.request.heights, tid) > 0.9:
                     raise ValueError("移动采集的行驶车辆杆高上限为 0.9 m")
                 end = (target.x, target.y, target.floor_idx)
-                find_path(scene, term.terminal_type, starts[tid], end, obstacles)
-                starts[tid] = end
-            a, b = starts.values()
-            if a[2] == b[2] and hypot(a[0] - b[0], a[1] - b[1]) < 1.0:
-                raise ValueError("同层目标点至少相隔 1 m")
+                x, y, _, floor = term.parking_path(scene, starts[tid], end, obstacles)[-1]
+                starts[tid] = (x, y, floor)
         if self.request.mode == "mobile" and (
                 len(self.points) < 2 or not any(getattr(pair, tid) for pair in self.points[1:] for tid in PAIR_IDS)):
             raise ValueError("移动采集至少需要两个点位对，且起点对之后至少一台车移动")
@@ -191,10 +187,6 @@ class DualCollect:
         self.phase_elapsed += dt
         if self.phase_elapsed > 300:
             self.finish("FAILED", "移动或对齐超时")
-            return
-        a, b = self.terms.values()
-        if a.floor_idx == b.floor_idx and hypot(a.pose.x - b.pose.x, a.pose.y - b.pose.y) < 0.9:
-            self.finish("FAILED", "两车距离过近")
             return
         if any(t.state == TaskState.ERROR or (t.task_id is not None and t.task_id != self.legs.get(tid))
                for tid, t in self.terms.items()):

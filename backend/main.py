@@ -109,6 +109,7 @@ async def _simulation_loop() -> None:
                     "alignment_mode": snapshot["alignment_mode"],
                     "pair_alignment": snapshot["pair_alignment"],
                     "collection": snapshot["collection"],
+                    "dual_align_demo": snapshot["dual_align_demo"],
                     "events": new_events,
                 }
                 broadcast_telemetry(payload)
@@ -138,6 +139,7 @@ async def lifespan(app: FastAPI):
             finally:
                 try:
                     engine.cancel_collection(internal=True)
+                    engine.cancel_dual_align_demo(internal=True)
                 finally:
                     try:
                         history.close()
@@ -250,7 +252,7 @@ def control_gimbal(terminal_id: str, req: GimbalControlRequest) -> Dict[str, Any
                     "API_IN",
                     "GIMBAL_DEMO_SCAN",
                     terminal_id,
-                    f"触发 {terminal_id} 天线云台 360° 扫描对齐演示",
+                    f"触发 {terminal_id} 云台自检",
                     req.model_dump(exclude_none=True),
                 )
             elif req.lift_height is None or req.yaw is not None or req.pitch is not None:
@@ -286,6 +288,35 @@ async def set_alignment(req: AlignmentModeRequest) -> Dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=409, detail={"code": "COOP_ACTIVE", "message": str(exc)})
     return {"alignment_mode": engine.alignment_mode, "pair_alignment": engine.pair_alignment}
+
+
+class DualAlignDemoRequest(BaseModel):
+    scene_id: str
+
+
+class CancelDualAlignDemoRequest(BaseModel):
+    demo_id: str
+
+
+@app.post("/api/v1/demo/dual-align")
+def start_dual_align_demo(req: DualAlignDemoRequest):
+    try:
+        return engine.start_dual_align_demo(req.scene_id)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except TerrainUnreachableError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        log.exception("无法建立动态对准演示记录")
+        raise HTTPException(503, detail="运行记录暂不可写，演示未启动") from exc
+
+
+@app.post("/api/v1/demo/dual-align/cancel")
+def cancel_dual_align_demo(req: CancelDualAlignDemoRequest):
+    try:
+        return engine.cancel_dual_align_demo(req.demo_id)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/collection/preset")
@@ -429,6 +460,7 @@ async def ws_telemetry(ws: WebSocket) -> None:
                 "alignment_mode": snap["alignment_mode"],
                 "pair_alignment": snap["pair_alignment"],
                 "collection": snap["collection"],
+                "dual_align_demo": snap["dual_align_demo"],
                 "events": [adapter.format_event(e) for e in list(engine.events)[-80:]],
             }
         )

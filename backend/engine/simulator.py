@@ -12,9 +12,12 @@ from typing import Any, Deque, Dict, List, Optional
 
 from backend.engine.antenna_alignment import ALIGN_THRESHOLD_DEG, PAIR_IDS, pair_metrics, pair_targets
 from backend.engine.coordinator import CoopCoordinator
+from backend.engine.dual_align_demo import DualAlignDemo
 from backend.engine.dual_collect import DualCollect
 from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.scene_loader import SceneData, SceneLibrary
+from backend.engine.task_summary import TASK_NAMES, terminal_summary
+from backend.engine.traffic import TerminalTraffic
 from backend.engine.terminal import VirtualTerminal
 from backend.models import (
     CommandRequest,
@@ -54,6 +57,7 @@ class SimulationEngine:
         self.lock = RLock()
         self.history = None
         self.collection = None
+        self.dual_align_demo = None
         self.local_runs = {}
         self.coop_runs = {}
         self.external_terms = {}
@@ -69,6 +73,9 @@ class SimulationEngine:
             "ugv_02": VirtualTerminal("ugv_02", TerminalType.UGV, self.emit_event),
             "dog_01": VirtualTerminal("dog_01", TerminalType.QUADRUPED, self.emit_event),
         }
+        self.traffic = TerminalTraffic(self.terminals, self.emit_event)
+        for term in self.terminals.values():
+            term.traffic = self.traffic
         self.coordinator = CoopCoordinator(self.terminals, self.emit_event)
         self.alignment_mode = "off"
         self.pair_alignment = None
@@ -97,13 +104,30 @@ class SimulationEngine:
         self._pending_broadcast_events.append(evt)
         if (event_type == "TASK_COMPLETED" and terminal_id in self.external_terms
                 and evt.payload.get("task_id") == self.external_terms[terminal_id]):
-            self.external_outcomes.setdefault(terminal_id, ("COMPLETED", None))
+            self.capture_external_outcome(terminal_id, "COMPLETED")
+        if (event_type == "TASK_COMPLETED" and terminal_id == "ugv_01"
+                and self.dual_align_demo and self.dual_align_demo.active
+                and evt.payload.get("task_id") == self.dual_align_demo.task_id):
+            self.dual_align_demo.arrived = True
         if self.history:
             try:
                 self.record_event(evt)
             except sqlite3.Error:
                 log.exception("无法持久化仿真事件 %s", event_type)
         return evt
+
+    def capture_external_outcome(self, terminal_id, status, reason=None):
+        if terminal_id not in self.external_outcomes:
+            task_id = self.external_terms[terminal_id]
+            metrics = self.terminals[terminal_id].execution_snapshot(task_id)
+            self.external_outcomes[terminal_id] = (status, reason, metrics)
+
+    def finish_local_run(self, run_id, term, task_id, status, reason=None, *, never_started=False):
+        metrics = term.execution_snapshot(task_id)
+        if never_started:
+            metrics.update(duration_s=0.0, dwell_s=0.0, distance_m=0.0, point_label=None)
+        metrics["message"] = terminal_summary(status, metrics, reason, task_id)
+        self.history.transition(run_id, status, metrics["message"], metrics)
 
     def record_event(self, event):
         kind, payload, tid = event.event_type, event.payload, event.terminal_id
@@ -116,9 +140,11 @@ class SimulationEngine:
             state = {"COOP_COMPLETED": "COMPLETED", "COOP_DEGRADED": "FAILED",
                      "COOP_CANCELLED": "CANCELLED"}.get(kind)
             if state:
-                self.history.transition(self.coop_runs.pop(coop_id), state, event.summary)
+                self.history.transition(self.coop_runs.pop(coop_id), state, event.summary,
+                                        {"distance_between_m": round(self.coordinator.state.distance_m, 2)}
+                                        if state == "COMPLETED" else None, task_id=coop_id)
             elif kind == "COOP_PHASE_CHANGED":
-                self.history.transition(self.coop_runs[coop_id], "RUNNING", event.summary)
+                self.history.transition(self.coop_runs[coop_id], "RUNNING", event.summary, task_id=coop_id)
         task_id = payload.get("task_id")
         key = (tid, task_id)
         if kind == "TERMINAL_STATE_CHANGED" and (payload.get("to") == "RETURNING"
@@ -126,9 +152,9 @@ class SimulationEngine:
             self.local_runs[key] = self.history.start("vts_web", "AUTO_CHARGE", self.current_scene.scene_id, [tid], task_id)
         if key in self.local_runs:
             if kind == "TASK_COMPLETED" or payload.get("to") == "CHARGING":
-                self.history.transition(self.local_runs.pop(key), "COMPLETED", event.summary)
+                self.finish_local_run(self.local_runs.pop(key), self.terminals[tid], task_id, "COMPLETED")
             elif kind == "TERMINAL_STATE_CHANGED":
-                self.history.transition(self.local_runs[key], "RUNNING", event.summary)
+                self.history.transition(self.local_runs[key], "RUNNING", event.summary, task_id=task_id)
 
     def drain_pending_events(self) -> List[SimEvent]:
         out = list(self._pending_broadcast_events)
@@ -136,15 +162,19 @@ class SimulationEngine:
         return out
 
     @synchronized
-    def switch_scene(self, scene_id: str, initial: bool = False) -> Dict[str, Any]:
+    def switch_scene(self, scene_id: str, initial: bool = False, *, reason="场景切换") -> Dict[str, Any]:
         scene = self.scenes.get(scene_id)
         for tid in self.external_terms:
-            self.external_outcomes.setdefault(tid, ("CANCELLED", "场景切换或仿真复位"))
+            self.capture_external_outcome(tid, "CANCELLED", reason)
         if self.collection and self.collection.active:
-            self.collection.finish("CANCELLED", "场景切换或仿真复位")
+            self.collection.finish("CANCELLED", reason)
+        if self.dual_align_demo and self.dual_align_demo.active:
+            self.dual_align_demo.finish("CANCELLED", reason)
         if self.history:
-            for run_id in (*self.local_runs.values(), *self.coop_runs.values()):
-                self.history.transition(run_id, "CANCELLED", "场景切换或仿真复位")
+            for (tid, task_id), run_id in self.local_runs.items():
+                self.finish_local_run(run_id, self.terminals[tid], task_id, "CANCELLED", reason)
+            for coop_id, run_id in self.coop_runs.items():
+                self.history.transition(run_id, "CANCELLED", reason, task_id=coop_id)
             self.local_runs.clear()
             self.coop_runs.clear()
         self.current_scene = scene
@@ -152,6 +182,7 @@ class SimulationEngine:
         self.coordinator.reset()
         for term in self.terminals.values():
             term.reset_for_scene(scene)
+        self.traffic.separate_overlaps(scene, self.dynamic_obstacles)
         if self.alignment_mode == "ugv_pair_auto":
             self.update_pair_alignment()
         if not initial:
@@ -167,7 +198,7 @@ class SimulationEngine:
     @synchronized
     def reset_all(self) -> Dict[str, Any]:
         self.speed_multiplier = 1.0
-        self.switch_scene(self.current_scene.scene_id, initial=True)
+        self.switch_scene(self.current_scene.scene_id, initial=True, reason="仿真复位")
         self.set_alignment_mode("off")
         self.emit_event(
             "SCENE",
@@ -198,14 +229,42 @@ class SimulationEngine:
         return self.terminals[terminal_id]
 
     def require_collection_free(self, terminal_id):
-        if terminal_id in PAIR_IDS and self.collection and self.collection.active:
-            raise CollectionBusy("节点忙：双车数据采集正在运行")
+        if terminal_id in PAIR_IDS:
+            if self.collection and self.collection.active:
+                raise CollectionBusy("节点忙：双车数据采集正在运行")
+            if self.dual_align_demo and self.dual_align_demo.active:
+                raise CollectionBusy("节点忙：双车动态对准演示正在运行")
+
+    @synchronized
+    def start_dual_align_demo(self, scene_id):
+        if scene_id != self.current_scene.scene_id:
+            raise CollectionBusy("场景已切换，请在当前场景重新启动演示")
+        self.require_collection_free("ugv_01")
+        if any(tid in self.external_terms for tid in PAIR_IDS):
+            raise CollectionBusy("无人车正在执行上位平台导航")
+        if self.coordinator.state.active:
+            raise CollectionBusy("请先结束车狗协同任务")
+        if any(self.terminals[tid].state != TaskState.IDLE or self.terminals[tid].task_id for tid in PAIR_IDS):
+            raise CollectionBusy("两台无人车必须待命才能启动演示")
+        self.dual_align_demo = DualAlignDemo(self)
+        self.dual_align_demo.deploy()
+        return self.dual_align_demo.snapshot()
+
+    @synchronized
+    def cancel_dual_align_demo(self, demo_id=None, *, internal=False):
+        demo = self.dual_align_demo
+        if not internal and (not demo or not demo.active or demo.demo_id != demo_id):
+            raise CollectionBusy("演示已结束或已切换，请刷新状态")
+        if demo and demo.active:
+            demo.finish("CANCELLED", "已取消动态对准演示")
+        return demo.snapshot() if demo else None
 
     @synchronized
     def start_collection(self, request):
         if request.scene_id != self.current_scene.scene_id:
             raise CollectionBusy("场景已切换，请重新选择采集点位")
-        if ((self.collection and self.collection.active) or self.coordinator.state.active
+        self.require_collection_free("ugv_01")
+        if (self.coordinator.state.active
                 or any(tid in self.external_terms or self.terminals[tid].state != TaskState.IDLE
                        or self.terminals[tid].task_id for tid in PAIR_IDS)):
             raise CollectionBusy("双车采集要求两车待命且没有其他协同任务")
@@ -247,7 +306,7 @@ class SimulationEngine:
             "API_IN",
             "TASK_DISPATCH",
             terminal_id,
-            f"下发任务 {req.task_type.value} → {terminal_id} ({len(req.waypoints)} 航点)",
+            f"向 {terminal_id} 下发{TASK_NAMES[req.task_type.value]}任务（{len(req.waypoints)} 个航点）",
             req.model_dump(exclude_none=True),
         )
         run_id = None
@@ -260,7 +319,7 @@ class SimulationEngine:
         except (TerrainUnreachableError, ValueError) as exc:
             if run_id:
                 self.local_runs.pop((terminal_id, req.task_id), None)
-                self.history.transition(run_id, "FAILED", str(exc))
+                self.finish_local_run(run_id, term, req.task_id, "FAILED", str(exc), never_started=True)
             raise
 
     @synchronized
@@ -286,10 +345,10 @@ class SimulationEngine:
             term.resume()
         elif req.command == CommandType.CANCEL:
             if terminal_id in self.external_terms:
-                self.external_outcomes.setdefault(terminal_id, ("CANCELLED", "网页端取消上位导航"))
+                self.capture_external_outcome(terminal_id, "CANCELLED", "本地取消")
             run_id = self.local_runs.pop((terminal_id, term.task_id), None)
             if run_id:
-                self.history.transition(run_id, "CANCELLED", "用户取消任务")
+                self.finish_local_run(run_id, term, term.task_id, "CANCELLED", "本地取消")
             term.cancel()
         elif req.command == CommandType.RETURN_CHARGE:
             return term.start_return_charge(self.current_scene, self.dynamic_obstacles, reason="平台强制返航充电")
@@ -417,8 +476,8 @@ class SimulationEngine:
 
     @synchronized
     def set_alignment_mode(self, mode: str, *, internal=False) -> None:
-        if not internal and self.collection and self.collection.active:
-            raise CollectionBusy("采集期间由任务控制双车天线")
+        if not internal:
+            self.require_collection_free("ugv_01")
         if mode == "ugv_pair_auto" and self.coordinator.state.active:
             raise ValueError("请先结束车狗协同任务，再开启双车天线对齐")
         self.alignment_mode = mode
@@ -446,10 +505,14 @@ class SimulationEngine:
             self.coordinator.step(sub_dt, self.current_scene, self.dynamic_obstacles)
             auto = self.alignment_mode == "ugv_pair_auto"
             targets = pair_targets([self.terminals[tid] for tid in PAIR_IDS]) if auto else {}
-            for term in self.terminals.values():
+            self.traffic.begin_step()
+            for term in sorted(self.terminals.values(), key=lambda node: node.traffic_order):
                 term.step(sub_dt, self.current_scene, self.dynamic_obstacles, targets.get(term.terminal_id))
+            self.traffic.separate_overlaps(self.current_scene, self.dynamic_obstacles)
             if auto:
                 self.update_pair_alignment()
+            if self.dual_align_demo and self.dual_align_demo.active:
+                self.dual_align_demo.step(sub_dt)
             if self.collection and self.collection.active:
                 try:
                     self.collection.step(sub_dt)
@@ -458,9 +521,9 @@ class SimulationEngine:
         for (tid, task_id), run_id in list(self.local_runs.items()):
             term = self.terminals[tid]
             if term.task_id != task_id:
-                self.history.transition(self.local_runs.pop((tid, task_id)), "CANCELLED", "任务已被终止或替换")
+                self.finish_local_run(self.local_runs.pop((tid, task_id)), term, task_id, "CANCELLED", "任务已被终止或替换")
             elif term.state == TaskState.ERROR and term.alert and term.alert.code != "PATH_BLOCKED":
-                self.history.transition(self.local_runs.pop((tid, task_id)), "FAILED", term.alert.message)
+                self.finish_local_run(self.local_runs.pop((tid, task_id)), term, task_id, "FAILED", term.alert.message)
 
     @synchronized
     def get_snapshot(self) -> Dict[str, Any]:
@@ -475,4 +538,5 @@ class SimulationEngine:
             "alignment_mode": self.alignment_mode,
             "pair_alignment": self.pair_alignment,
             "collection": self.collection.snapshot() if self.collection else None,
+            "dual_align_demo": self.dual_align_demo.snapshot() if self.dual_align_demo else None,
         }
