@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { applyBoxFinish } from './sceneMaterials';
 import { addCorridorDetails, isCorridorDetail } from './corridorArchitecture';
+import { addSceneDetails } from './sceneDetails';
 
 const TERRAIN_COLORS_2D = {
   FLAT_ROAD: 0xe6e8e3,
@@ -178,8 +179,10 @@ function buildStairs(zone, parent, finish) {
 
 function addCeilingFixtures(zone, floor, floorHeight) {
   const group = new THREE.Group();
-  group.userData.fullHeight = true;
-  floor.add(group);
+  group.userData.overheadRoof = true;
+  const lightsGroup = new THREE.Group();
+  lightsGroup.userData.detail = true;
+  floor.add(group, lightsGroup);
   const top = (zone.z_start ?? 0) + floorHeight - 0.16;
   const ceiling = new THREE.Mesh(
     new THREE.PlaneGeometry(zone.w + 0.22, zone.h + 0.36),
@@ -202,9 +205,18 @@ function addCeilingFixtures(zone, floor, floorHeight) {
     panels.setMatrixAt(i, matrix.makeTranslation(x, top - 0.09, y));
     const light = new THREE.PointLight(0xffefd3, 11, 8);
     light.position.set(x, top - 0.19, y);
-    group.add(light);
+    lightsGroup.add(light);
   }
   group.add(housing, panels);
+  return {
+    group,
+    kind: 'ceiling',
+    floorIdx: zone.floor_idx ?? 0,
+    floorY: zone.z_start ?? 0,
+    ceilingY: top,
+    rects: [{ minX: zone.x, maxX: zone.x + zone.w, minZ: zone.y, maxZ: zone.y + zone.h }],
+    hideOnOverview: true,
+  };
 }
 
 export function disposeGroup(group) {
@@ -215,7 +227,12 @@ export function disposeGroup(group) {
       if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {
-        const mats = new Set([obj.material, obj.userData.surfaceMaterial, obj.userData.planMaterial].flat());
+        const mats = new Set([
+          obj.material,
+          obj.userData.surfaceMaterial,
+          obj.userData.planMaterial,
+          obj.userData.ghostMaterial,
+        ].flat());
         for (const m of mats) {
           if (!m) continue;
           if (m.map && !m.map.userData.sceneShared) m.map.dispose();
@@ -226,8 +243,32 @@ export function disposeGroup(group) {
   }
 }
 
+function pointInRects(x, z, rects, pad = 0) {
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (x >= r.minX - pad && x <= r.maxX + pad && z >= r.minZ - pad && z <= r.maxZ + pad) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function segmentCrossesRects(a, b, rects, planeY, pad = 0.25) {
+  const dyA = a.y - planeY;
+  const dyB = b.y - planeY;
+  if (Math.abs(dyA) > 0.08 && Math.abs(dyB) > 0.08 && dyA * dyB > 0) {
+    return false;
+  }
+  const denom = b.y - a.y;
+  const t = Math.abs(denom) > 1e-5 ? Math.max(0, Math.min(1, (planeY - a.y) / denom)) : 0.5;
+  const ix = a.x + (b.x - a.x) * t;
+  const iz = a.z + (b.z - a.z) * t;
+  return pointInRects(ix, iz, rects, pad);
+}
+
 export function buildSceneGroup(sceneJson, textures) {
   const profiles = [];
+  const roofVolumes = [];
   const isCampus = sceneJson.scene_id === 'campus_mixed';
   const isCorridor = sceneJson.scene_id === 'corridor_lab' && Boolean(sceneJson.architecture);
   const isStairwell = sceneJson.scene_id === 'stairwell_2f';
@@ -291,15 +332,26 @@ export function buildSceneGroup(sceneJson, textures) {
     mesh.material.polygonOffsetUnits = -(index + 1);
     mapColor(mesh, TERRAIN_COLORS_2D[zone.terrain] ?? 0xe6e8e3);
     if (fIdx > 0) {
-      const surface = mesh.material;
-      profiles.push((_plan, cut) => {
-        if (surface.transparent === cut) return;
-        surface.transparent = cut;
-        surface.opacity = cut ? 0.88 : 1;
-        surface.needsUpdate = true;
+      const ghostMat = mesh.material.clone();
+      ghostMat.transparent = true;
+      ghostMat.opacity = 0.22;
+      ghostMat.depthWrite = false;
+      mesh.userData.ghostMaterial = ghostMat;
+      roofVolumes.push({
+        mesh,
+        kind: 'upper_slab',
+        floorIdx: fIdx,
+        floorY: 0,
+        ceilingY: z_start,
+        rects: [{ minX: x, maxX: x + w, minZ: y, maxZ: y + h }],
+        hideOnOverview: true,
+        hidden: false,
+        clearTimer: 0,
       });
     }
-    if (!isCorridor && lightZoneIds.has(zone.id)) addCeilingFixtures(zone, fg, standardFloorH);
+    if (!isCorridor && lightZoneIds.has(zone.id)) {
+      roofVolumes.push({ ...addCeilingFixtures(zone, fg, standardFloorH), hidden: false, clearTimer: 0 });
+    }
   }
 
   for (const st of sceneJson.structures || []) {
@@ -334,6 +386,7 @@ export function buildSceneGroup(sceneJson, textures) {
       const baseH = Math.min(isCorridor ? 0.12 : 0.13, cutHeight * 0.15);
       const capH = Math.min(0.045, cutHeight * 0.12);
       const wall = addBoxWithEdges(fg, w, realH, h, 0xe8e1d7, 1, 0x8897a3);
+      wall.userData.observeOccluder = true;
       const base = addBoxWithEdges(fg, w + 0.014, baseH, h + 0.014, 0x515c61);
       const cap = addBoxWithEdges(fg, w, capH, h, 0x909b9f);
       wall.position.set(cx, z + realH / 2, cy);
@@ -386,6 +439,7 @@ export function buildSceneGroup(sceneJson, textures) {
     } else if (type === 'pillar' || type === 'building') {
       const building = type === 'building';
       const body = addBoxWithEdges(fg, w, realH, h, building ? 0xd5d9db : 0xd3d9d9);
+      body.userData.observeOccluder = true;
       body.position.set(cx, z + realH / 2, cy);
       applyBoxFinish(body, building ? textures.concrete : textures.paint);
       mapColor(body, building ? 0xe4ebf3 : 0xd8dee6);
@@ -434,7 +488,15 @@ export function buildSceneGroup(sceneJson, textures) {
     }
   }
 
-  if (isCorridor) addCorridorDetails(sceneJson, getFloorGroup(0), addBoxWithEdges);
+  if (isCorridor) {
+    for (const rv of addCorridorDetails(sceneJson, getFloorGroup(0), addBoxWithEdges)) {
+      roofVolumes.push({ ...rv, hidden: false, clearTimer: 0 });
+    }
+  } else {
+    for (const rv of addSceneDetails(sceneJson, getFloorGroup)) {
+      roofVolumes.push({ ...rv, hidden: false, clearTimer: 0 });
+    }
+  }
 
   // Preset waypoints markers
   for (const wp of sceneJson.waypoints || []) {
@@ -459,23 +521,128 @@ export function buildSceneGroup(sceneJson, textures) {
     fg.add(lbl);
   }
 
+  const planEdges = [];
+  const details = [];
+  const fullHeightObjs = [];
+  const planOnlyObjs = [];
+  const corridorMapSprites = [];
+  const planMaterialMeshes = [];
+  root.traverse((obj) => {
+    if (obj.userData.planEdge) planEdges.push(obj);
+    if (obj.userData.detail) details.push(obj);
+    if (obj.userData.fullHeight) fullHeightObjs.push(obj);
+    if (obj.userData.planOnly) planOnlyObjs.push(obj);
+    if (isCorridor && obj.isSprite && obj.userData.mapOverlay) corridorMapSprites.push(obj);
+    if (obj.userData.planMaterial) planMaterialMeshes.push(obj);
+  });
+
   function setView(mode, cutaway) {
     const plan = mode === '2D';
-    const cut = mode === '3D' && cutaway;
-    root.traverse((obj) => {
-      if (obj.userData.planEdge) obj.visible = plan;
-      if (obj.userData.detail) obj.visible = !plan;
-      if (obj.userData.fullHeight) obj.visible = !plan && !cut;
-      if (obj.userData.planOnly) obj.visible = plan;
-      if (obj.userData.mapOverlay) obj.visible = mode !== 'FPV';
-      if (isCorridor && obj.isSprite && obj.userData.mapOverlay) obj.material.depthTest = !plan && !cut;
-      if (obj.userData.planMaterial) {
-        obj.material = plan ? obj.userData.planMaterial : obj.userData.surfaceMaterial;
+    const cut = !plan && Boolean(cutaway);
+    for (const obj of planEdges) obj.visible = plan;
+    for (const obj of details) obj.visible = !plan;
+    for (const obj of fullHeightObjs) obj.visible = !plan && !cut;
+    for (const obj of planOnlyObjs) obj.visible = plan;
+    for (const obj of corridorMapSprites) obj.material.depthTest = !plan && !cut;
+    for (const obj of planMaterialMeshes) {
+      obj.material = plan ? obj.userData.planMaterial : obj.userData.surfaceMaterial;
+    }
+    for (const rv of roofVolumes) {
+      if (rv.kind === 'ceiling' && rv.group) {
+        rv.group.visible = !plan && !cut;
+      } else if (rv.kind === 'upper_slab' && rv.mesh) {
+        rv.mesh.material = plan
+          ? rv.mesh.userData.planMaterial
+          : cut
+          ? rv.mesh.userData.ghostMaterial
+          : rv.mesh.userData.surfaceMaterial;
       }
-    });
+    }
     for (const profile of profiles) profile(plan, cut);
   }
-  return { root, floorGroups, setView };
+
+  function updateRoofVisibility({ mode, cutaway, activeFloor, cameraPos, targetPos, focusTopPos = null, dt = 0.016 }) {
+    const plan = mode === '2D';
+    const cut = !plan && Boolean(cutaway);
+    for (let i = 0; i < roofVolumes.length; i++) {
+      const rv = roofVolumes[i];
+      if (rv.kind === 'ceiling' && rv.group) {
+        let shouldHide;
+        if (plan || cut) {
+          shouldHide = true;
+          rv.hidden = true;
+          rv.clearTimer = 0;
+        } else if (mode === '3D') {
+          const insideXZ = pointInRects(cameraPos.x, cameraPos.z, rv.rects, 0.8);
+          const crosses = targetPos ? segmentCrossesRects(cameraPos, targetPos, rv.rects, rv.ceilingY, 0.25) : false;
+          shouldHide =
+            (rv.hideOnOverview && cameraPos.y > rv.ceilingY - 0.35) ||
+            (insideXZ && cameraPos.y > rv.ceilingY - 0.45) ||
+            crosses;
+          rv.hidden = shouldHide;
+          rv.clearTimer = 0;
+        } else {
+          const insideXZ = pointInRects(cameraPos.x, cameraPos.z, rv.rects, 0.8);
+          const crossesCenter = targetPos ? segmentCrossesRects(cameraPos, targetPos, rv.rects, rv.ceilingY, 0.25) : false;
+          const crossesTop = focusTopPos ? segmentCrossesRects(cameraPos, focusTopPos, rv.rects, rv.ceilingY, 0.25) : false;
+          const blockedNow = (insideXZ && cameraPos.y >= rv.ceilingY - 0.32) || crossesCenter || crossesTop;
+          if (blockedNow) {
+            rv.hidden = true;
+            rv.clearTimer = 0;
+          } else if (rv.hidden) {
+            rv.clearTimer += dt;
+            if (rv.clearTimer >= 0.25) {
+              rv.hidden = false;
+              rv.clearTimer = 0;
+            }
+          }
+          shouldHide = rv.hidden;
+        }
+        if (rv.group.visible === shouldHide) {
+          rv.group.visible = !shouldHide;
+        }
+      } else if (rv.kind === 'upper_slab' && rv.mesh) {
+        if (plan) {
+          if (rv.mesh.material !== rv.mesh.userData.planMaterial) {
+            rv.mesh.material = rv.mesh.userData.planMaterial;
+          }
+        } else if (cut) {
+          if (rv.mesh.material !== rv.mesh.userData.ghostMaterial) {
+            rv.mesh.material = rv.mesh.userData.ghostMaterial;
+          }
+        } else if (mode === '3D') {
+          const crosses = targetPos ? segmentCrossesRects(cameraPos, targetPos, rv.rects, rv.ceilingY, 0.25) : false;
+          const shouldGhost =
+            activeFloor === 'ALL' &&
+            cameraPos.y > rv.ceilingY - 0.2 &&
+            ((targetPos && targetPos.y < rv.ceilingY - 0.5) || crosses);
+          const nextMat = shouldGhost ? rv.mesh.userData.ghostMaterial : rv.mesh.userData.surfaceMaterial;
+          if (rv.mesh.material !== nextMat) rv.mesh.material = nextMat;
+        } else {
+          const belowSlab = Boolean(targetPos && targetPos.y < rv.ceilingY - 0.4);
+          const crosses =
+            belowSlab &&
+            ((targetPos && segmentCrossesRects(cameraPos, targetPos, rv.rects, rv.ceilingY, 0.25)) ||
+              (focusTopPos && segmentCrossesRects(cameraPos, focusTopPos, rv.rects, rv.ceilingY, 0.25)));
+          const blockedNow = belowSlab && (cameraPos.y > rv.ceilingY - 0.35 || crosses);
+          if (blockedNow) {
+            rv.hidden = true;
+            rv.clearTimer = 0;
+          } else if (rv.hidden) {
+            rv.clearTimer += dt;
+            if (rv.clearTimer >= 0.25) {
+              rv.hidden = false;
+              rv.clearTimer = 0;
+            }
+          }
+          const nextMat = rv.hidden ? rv.mesh.userData.ghostMaterial : rv.mesh.userData.surfaceMaterial;
+          if (rv.mesh.material !== nextMat) rv.mesh.material = nextMat;
+        }
+      }
+    }
+  }
+
+  return { root, floorGroups, roofVolumes, setView, updateRoofVisibility };
 }
 
 export function buildObstacleMesh(obs) {

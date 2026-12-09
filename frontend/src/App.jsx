@@ -7,6 +7,27 @@ import RunHistory from './components/RunHistory';
 import SceneViewport from './scene3d/SceneViewport';
 
 const MAX_LOGS = 200;
+const UI_THROTTLE_MS = 180;
+
+function getDiscreteKey(msg, obstacleKey) {
+  const terms = msg.terminals || {};
+  const termSig = Object.keys(terms)
+    .sort()
+    .map((id) => {
+      const t = terms[id];
+      return `${id}:${t?.task_state || ''}:${t?.task_id || ''}:${t?.alert?.code || ''}`;
+    })
+    .join('|');
+  return [
+    msg.scene_id || '',
+    msg.speed_multiplier || 1,
+    obstacleKey,
+    termSig,
+    msg.coop_state ? `${msg.coop_state.active}:${msg.coop_state.phase}` : '',
+    msg.collection ? `${msg.collection.run_id}:${msg.collection.phase}` : '',
+    msg.dual_align_demo ? `${msg.dual_align_demo.demo_id}:${msg.dual_align_demo.phase}` : '',
+  ].join('#');
+}
 
 export default function App() {
   const [scenes, setScenes] = useState([]);
@@ -21,7 +42,12 @@ export default function App() {
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
 
-  const [viewMode, setViewMode] = useState('3D');
+  const [viewMode, setViewModeRaw] = useState('3D');
+  const setViewMode = useCallback((mode) => {
+    const safeMode = mode === '2D' || mode === 'OBSERVE' ? mode : '3D';
+    setViewModeRaw(safeMode);
+    return safeMode;
+  }, []);
   const [activeFloor, setActiveFloor] = useState('ALL');
   const [selectedTerminal, setSelectedTerminal] = useState('ugv_01');
   const [draftWaypoints, setDraftWaypoints] = useState([]);
@@ -35,6 +61,26 @@ export default function App() {
   const currentSceneIdRef = useRef(null);
   const viewModeRef = useRef('3D');
   const bannerTimerRef = useRef(null);
+  const liveTelemetryRef = useRef({
+    terminals: null,
+    coopState: null,
+    alignment: null,
+    serverMonoMs: 0,
+    receivedAt: 0,
+  });
+  const telemetryListenersRef = useRef(new Set());
+  const lastUiFlushRef = useRef(0);
+  const pendingUiMsgRef = useRef(null);
+  const uiFlushTimerRef = useRef(null);
+  const lastObstacleKeyRef = useRef('[]');
+  const lastDiscreteKeyRef = useRef('');
+
+  const subscribeTelemetry = useCallback((listener) => {
+    telemetryListenersRef.current.add(listener);
+    return () => {
+      telemetryListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const showBanner = useCallback((message, type = 'error') => {
     setBanner({ message, type });
@@ -74,6 +120,34 @@ export default function App() {
   // Initial load + WS subscription
   useEffect(() => {
     let mounted = true;
+    const commitUiState = (msg, obstacleKey) => {
+      lastUiFlushRef.current = performance.now();
+      setTelemetry(msg.terminals);
+      if (msg.coop_state) setCoopState(msg.coop_state);
+      setAlignment(msg.pair_alignment ?? null);
+      setCollection(msg.collection ?? null);
+      setDualAlignDemo(msg.dual_align_demo ?? null);
+      if (obstacleKey !== lastObstacleKeyRef.current) {
+        lastObstacleKeyRef.current = obstacleKey;
+        setObstacles(msg.obstacles || []);
+      }
+      setSpeedMultiplier(msg.speed_multiplier || 1);
+    };
+
+    const pushLiveSnapshot = (msg) => {
+      const snapshot = {
+        terminals: msg.terminals,
+        coopState: msg.coop_state || null,
+        alignment: msg.pair_alignment ?? null,
+        serverMonoMs: msg.server_mono_ms ?? null,
+        receivedAt: performance.now(),
+      };
+      liveTelemetryRef.current = snapshot;
+      for (const listener of telemetryListenersRef.current) {
+        listener(snapshot);
+      }
+    };
+
     (async () => {
       try {
         const [sceneListRes, stateRes] = await Promise.all([api.getScenes(), api.getState()]);
@@ -82,13 +156,10 @@ export default function App() {
         if (currentSceneIdRef.current === null) {
           setSceneData(stateRes.scene);
           currentSceneIdRef.current = stateRes.scene_id;
-          setTelemetry(stateRes.terminals);
-          setCoopState(stateRes.coop_state || null);
-          setAlignment(stateRes.pair_alignment ?? null);
-          setCollection(stateRes.collection ?? null);
-          setDualAlignDemo(stateRes.dual_align_demo ?? null);
-          setObstacles(stateRes.obstacles || []);
-          setSpeedMultiplier(stateRes.speed_multiplier || 1);
+          const obstacleKey = JSON.stringify(stateRes.obstacles || []);
+          lastDiscreteKeyRef.current = getDiscreteKey(stateRes, obstacleKey);
+          pushLiveSnapshot(stateRes);
+          commitUiState(stateRes, obstacleKey);
         }
         appendEvents(stateRes.recent_events || []);
       } catch (err) {
@@ -100,18 +171,40 @@ export default function App() {
       (msg) => {
         if (!mounted) return;
         if (msg.type === 'telemetry') {
-          setTelemetry(msg.terminals);
-          if (msg.coop_state) setCoopState(msg.coop_state);
-          setAlignment(msg.pair_alignment ?? null);
-          setCollection(msg.collection ?? null);
-          setDualAlignDemo(msg.dual_align_demo ?? null);
-          setObstacles(msg.obstacles || []);
-          setSpeedMultiplier(msg.speed_multiplier || 1);
-          if (msg.events?.length) appendEvents(msg.events);
+          pushLiveSnapshot(msg);
+          const hasEvents = Boolean(msg.events?.length);
+          if (hasEvents) appendEvents(msg.events);
           if (msg.scene_id && msg.scene_id !== currentSceneIdRef.current) {
             loadSceneJson(msg.scene_id).catch(() => {
               if (currentSceneIdRef.current === msg.scene_id) currentSceneIdRef.current = null;
             });
+          }
+
+          const obstacleKey = JSON.stringify(msg.obstacles || []);
+          const discreteKey = getDiscreteKey(msg, obstacleKey);
+          const now = performance.now();
+          const elapsed = now - lastUiFlushRef.current;
+
+          if (hasEvents || discreteKey !== lastDiscreteKeyRef.current || elapsed >= UI_THROTTLE_MS) {
+            lastDiscreteKeyRef.current = discreteKey;
+            pendingUiMsgRef.current = null;
+            if (uiFlushTimerRef.current) {
+              clearTimeout(uiFlushTimerRef.current);
+              uiFlushTimerRef.current = null;
+            }
+            commitUiState(msg, obstacleKey);
+          } else {
+            pendingUiMsgRef.current = { msg, obstacleKey, discreteKey };
+            if (!uiFlushTimerRef.current) {
+              uiFlushTimerRef.current = setTimeout(() => {
+                uiFlushTimerRef.current = null;
+                if (!mounted || !pendingUiMsgRef.current) return;
+                const pending = pendingUiMsgRef.current;
+                pendingUiMsgRef.current = null;
+                lastDiscreteKeyRef.current = pending.discreteKey;
+                commitUiState(pending.msg, pending.obstacleKey);
+              }, Math.max(16, UI_THROTTLE_MS - elapsed));
+            }
           }
         }
       },
@@ -122,6 +215,10 @@ export default function App() {
 
     return () => {
       mounted = false;
+      if (uiFlushTimerRef.current) {
+        clearTimeout(uiFlushTimerRef.current);
+        uiFlushTimerRef.current = null;
+      }
       closeWs();
     };
   }, [appendEvents, loadSceneJson, showBanner]);
@@ -135,33 +232,33 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const handleViewModeChange = (mode) => {
-    viewModeRef.current = mode;
-    setViewMode(mode);
+  const handleViewModeChange = useCallback((mode) => {
+    const next = setViewMode(mode);
+    viewModeRef.current = next;
     if ((sceneData?.floors?.length || 1) > 1) {
       // Lock 2D to a specific floor to prevent 1F/2F click overlap
-      setActiveFloor(mode === '2D' ? 0 : 'ALL');
+      setActiveFloor(next === '2D' ? 0 : 'ALL');
     }
-  };
+  }, [sceneData, setViewMode]);
 
-  const handleSceneSwitch = async (sceneId) => {
+  const handleSceneSwitch = useCallback(async (sceneId) => {
     try {
       await api.sendCommand('ugv_01', 'SWITCH_SCENE', sceneId);
     } catch (err) {
       showBanner(`切换场景失败: ${err.message}`);
     }
-  };
+  }, [showBanner]);
 
-  const handleSpeedChange = async (sp) => {
+  const handleSpeedChange = useCallback(async (sp) => {
     try {
       await api.setSpeed(sp);
       setSpeedMultiplier(sp);
     } catch (err) {
       showBanner(err.message);
     }
-  };
+  }, [showBanner]);
 
-  const handleReset = async () => {
+  const handleReset = useCallback(async () => {
     try {
       await api.resetSim();
       setDraftWaypoints([]);
@@ -169,9 +266,9 @@ export default function App() {
     } catch (err) {
       showBanner(err.message);
     }
-  };
+  }, [showBanner]);
 
-  const handleMapClick = (pt) => {
+  const handleMapClick = useCallback((pt) => {
     setDraftWaypoints((prev) => [
       ...prev,
       {
@@ -184,7 +281,10 @@ export default function App() {
         floor_idx: pt.floor_idx,
       },
     ]);
-  };
+  }, []);
+
+  const handleExitPickMode = useCallback(() => setPickMode(false), []);
+  const handleClearLogs = useCallback(() => setLogs([]), []);
 
   const handleDispatchTask = async (terminalId, payload) => {
     try {
@@ -328,17 +428,17 @@ export default function App() {
 
         <SceneViewport
           sceneData={sceneData}
-          telemetry={telemetry}
-          coopState={coopState}
-          alignment={alignment}
+          liveTelemetryRef={liveTelemetryRef}
+          subscribeTelemetry={subscribeTelemetry}
           obstacles={obstacles}
           viewMode={viewMode}
+          onViewModeChange={handleViewModeChange}
           activeFloor={activeFloor}
           selectedTerminal={selectedTerminal}
           onSelectTerminal={setSelectedTerminal}
           draftWaypoints={draftWaypoints}
           pickMode={pickMode}
-          onExitPickMode={() => setPickMode(false)}
+          onExitPickMode={handleExitPickMode}
           focusRequest={focusRequest}
           onMapClick={handleMapClick}
           onFloorChange={setActiveFloor}
@@ -388,7 +488,7 @@ export default function App() {
         />
       </div>
 
-      <LogDrawer logs={logs} onClear={() => setLogs([])} />
+      <LogDrawer logs={logs} onClear={handleClearLogs} />
       {historyOpen && <RunHistory scenes={scenes} onClose={() => setHistoryOpen(false)} />}
     </div>
   );

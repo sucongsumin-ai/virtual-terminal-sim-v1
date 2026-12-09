@@ -7,10 +7,13 @@ import { createSceneTextures, disposeSceneTextures } from './sceneMaterials';
 import { applySceneLighting, createSceneLighting, fitSceneShadow } from './sceneLighting';
 import { createDogModel, createUgvModel } from './robotModels';
 import { downloadUgvGlb } from './exportUgvGlb';
+import { collectObserveOccluders, createObserveCameraController } from './observeCamera';
 import { TERMINALS } from '../terminals';
 
 const MAX_TRAIL_POINTS = 450;
 const MAX_PLAN_POINTS = 256;
+const BUFFER_DELAY_MS = 75;
+const MAX_EXTRAP_MS = 60;
 
 // Shortest signed angle difference in degrees (-180..180) to prevent +/-180 spin glitch
 function shortestAngleDeltaDeg(currentDeg, targetDeg) {
@@ -158,13 +161,13 @@ function createCoopBeam(pairMode = false) {
   return { group, update, cones };
 }
 
-export default function SceneViewport({
+const SceneViewport = React.memo(function SceneViewport({
   sceneData,
-  telemetry,
-  coopState,
-  alignment,
+  liveTelemetryRef,
+  subscribeTelemetry,
   obstacles,
-  viewMode, // '3D' | '2D' | 'FPV'
+  viewMode, // '3D' | '2D' | 'OBSERVE'
+  onViewModeChange,
   activeFloor, // floor_idx or 'ALL'
   selectedTerminal = 'ugv_01',
   onSelectTerminal,
@@ -176,42 +179,41 @@ export default function SceneViewport({
   onFloorChange,
 }) {
   const is2D = viewMode === '2D';
-  const firstPerson = viewMode === 'FPV';
+  const observing = viewMode === 'OBSERVE';
   const obstacleKey = JSON.stringify(obstacles || []);
 
   const [cutaway, setCutaway] = useState(true);
+  const [observeAutoCutaway, setObserveAutoCutaway] = useState(false);
   const [enhanced, setEnhanced] = useState(false);
   const [exportStatus, setExportStatus] = useState(null);
-  const [followTarget, setFollowTarget] = useState(null);
-  useEffect(() => {
-    setFollowTarget((current) => (current ? selectedTerminal : null));
-  }, [selectedTerminal]);
 
   const containerRef = useRef(null);
-  const telemetryRef = useRef(telemetry);
-  telemetryRef.current = telemetry;
-  const coopStateRef = useRef(coopState);
-  coopStateRef.current = coopState;
-  const alignmentRef = useRef(alignment);
-  alignmentRef.current = alignment;
+  const liveTelRef = useRef(liveTelemetryRef);
+  liveTelRef.current = liveTelemetryRef;
+  const subscribeRef = useRef(subscribeTelemetry);
+  subscribeRef.current = subscribeTelemetry;
 
   const stateRef = useRef({
     sceneData,
     viewMode,
     activeFloor,
     selectedTerminal,
-    followTarget,
     pickMode,
     onMapClick,
+    cutaway,
+    observeAutoCutaway,
+    enhanced,
   });
   stateRef.current = {
     sceneData,
     viewMode,
     activeFloor,
     selectedTerminal,
-    followTarget,
     pickMode,
     onMapClick,
+    cutaway,
+    observeAutoCutaway,
+    enhanced,
   };
 
   const threeRef = useRef(null);
@@ -255,20 +257,24 @@ export default function SceneViewport({
   };
 
   const handleFocusOverview = () => {
-    setFollowTarget(null);
     const sd = stateRef.current.sceneData;
     if (!sd) return;
+    if (stateRef.current.viewMode === 'OBSERVE') {
+      onViewModeChange?.('3D');
+    }
     const { pos, target } = getOverviewCamera(sd);
     flyTo(pos, target);
   };
 
   const handleFocusRobot = (tid) => {
     const t = threeRef.current;
-    const data = telemetryRef.current?.[tid];
+    const data = liveTelRef.current?.current?.terminals?.[tid];
     if (!t || !data) return;
-    const target = new THREE.Vector3(data.pose.x, (data.pose.z || 0) + 0.55, data.pose.y);
-    const offset = TERMINALS[tid].isUgv ? new THREE.Vector3(-4.2, 3.6, 4.8) : new THREE.Vector3(-3.6, 3.1, 4.2);
-    flyTo(target.clone().add(offset), target);
+    if (stateRef.current.viewMode !== 'OBSERVE') {
+      const target = new THREE.Vector3(data.pose.x, (data.pose.z || 0) + 0.55, data.pose.y);
+      const offset = TERMINALS[tid].isUgv ? new THREE.Vector3(-4.2, 3.6, 4.8) : new THREE.Vector3(-3.6, 3.1, 4.2);
+      flyTo(target.clone().add(offset), target);
+    }
     onSelectTerminal?.(tid);
   };
 
@@ -277,15 +283,6 @@ export default function SceneViewport({
       handleFocusRobot(focusRequest.terminalId);
     }
   }, [focusRequest]);
-
-  const handleToggleFollow = () => {
-    setFollowTarget((prev) => {
-      if (prev) return null;
-      const tid = stateRef.current.selectedTerminal || 'ugv_01';
-      handleFocusRobot(tid);
-      return tid;
-    });
-  };
 
   // Renderer, lighting and texture resources live for the lifetime of the viewport.
   useEffect(() => {
@@ -316,7 +313,7 @@ export default function SceneViewport({
 
     const perspCam = new THREE.PerspectiveCamera(44, 1, 0.1, 260);
     const orthoCam = new THREE.OrthographicCamera(-25, 25, 15, -15, 0.1, 200);
-    const fpvCam = new THREE.PerspectiveCamera(64, 1, 0.05, 150);
+    const observeCtrl = createObserveCameraController();
 
     const controls = new OrbitControls(perspCam, renderer.domElement);
     controls.enableDamping = true;
@@ -372,8 +369,66 @@ export default function SceneViewport({
     const pairAnchors = [ugv.beamAnchor, models.ugv_02.beamAnchor];
     pairAnchors.forEach((anchor, index) => { anchor.name = `PairAntenna${index + 1}`; });
 
-    // Smooth visual pose states for 60Hz interpolation
+    // Smooth visual pose states and timestamped snapshot buffers for 60Hz interpolation
     const visualStates = {};
+    const poseBuffers = Object.fromEntries(robotDefs.map(({ id }) => [id, []]));
+    const blendedPayloads = Object.fromEntries(robotDefs.map(({ id }) => [id, {}]));
+    const blendedExtras = Object.fromEntries(robotDefs.map(({ id }) => [id, {}]));
+    const clockSync = { offset: null };
+
+    const pushTelemetrySnapshot = (snap) => {
+      if (!snap?.terminals) return;
+      const rxNow = performance.now();
+      const srvT = typeof snap.serverMonoMs === 'number' ? snap.serverMonoMs : rxNow;
+      const sampleOffset = rxNow - srvT;
+      if (clockSync.offset === null || Math.abs(sampleOffset - clockSync.offset) > 2000) {
+        clockSync.offset = sampleOffset;
+        for (const id of Object.keys(poseBuffers)) poseBuffers[id].length = 0;
+      } else if (sampleOffset < clockSync.offset) {
+        clockSync.offset += (sampleOffset - clockSync.offset) * 0.35;
+      } else {
+        clockSync.offset += (sampleOffset - clockSync.offset) * 0.02;
+      }
+
+      for (const { id, isUgv } of robotDefs) {
+        const data = snap.terminals[id];
+        if (!data) continue;
+        const buf = poseBuffers[id];
+        const last = buf[buf.length - 1];
+        if (
+          last &&
+          (last.scene_id !== data.scene_id ||
+            Math.hypot(data.pose.x - last.pose.x, data.pose.y - last.pose.y) > 4.0)
+        ) {
+          buf.length = 0;
+        }
+        if (last && last.t === srvT) continue;
+        buf.push({
+          t: srvT,
+          scene_id: data.scene_id,
+          pose: {
+            x: data.pose.x,
+            y: data.pose.y,
+            z: data.pose.z || 0,
+            roll: data.pose.roll || 0,
+            pitch: data.pose.pitch || 0,
+            yaw: data.pose.yaw || 0,
+          },
+          lift_height: isUgv ? (data.extra?.lift_height ?? 0.8) : 0.8,
+          gimbal_yaw: isUgv ? (data.extra?.gimbal_yaw ?? 0) : 0,
+          gimbal_pitch: isUgv ? (data.extra?.gimbal_pitch ?? 0) : 0,
+          speed_mps: data.speed_mps || 0,
+        });
+        if (buf.length > 8) buf.shift();
+      }
+    };
+
+    const unsubscribeTelemetry = subscribeRef.current
+      ? subscribeRef.current(pushTelemetrySnapshot)
+      : () => {};
+    if (liveTelRef.current?.current?.terminals) {
+      pushTelemetrySnapshot(liveTelRef.current.current);
+    }
 
     // Cancel camera fly-to as soon as user starts interacting manually
     const onControlStart = () => {
@@ -397,7 +452,7 @@ export default function SceneViewport({
       if (dist > 5) return;
 
       const { sceneData: sd, activeFloor: af, viewMode: vm, pickMode: picking, onMapClick: cb } = stateRef.current;
-      if (!sd || !cb || vm === 'FPV' || !picking) return;
+      if (!sd || !cb || vm === 'OBSERVE' || !picking) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       const ndc = new THREE.Vector2(
@@ -420,8 +475,15 @@ export default function SceneViewport({
       }
     };
 
+    const handleWheel = (e) => {
+      if (stateRef.current.viewMode === 'OBSERVE') {
+        observeCtrl.adjustZoom(e.deltaY);
+      }
+    };
+
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
+    renderer.domElement.addEventListener('wheel', handleWheel, { passive: true });
 
     const updateOrthoFrustum = (w, h) => {
       const sd = stateRef.current.sceneData;
@@ -448,8 +510,6 @@ export default function SceneViewport({
       renderer.setSize(w, h);
       perspCam.aspect = w / h;
       perspCam.updateProjectionMatrix();
-      fpvCam.aspect = w / h;
-      fpvCam.updateProjectionMatrix();
       updateOrthoFrustum(w, h);
     };
 
@@ -458,7 +518,8 @@ export default function SceneViewport({
       renderer,
       perspCam,
       orthoCam,
-      fpvCam,
+      observeCtrl,
+      observeOccluders: [],
       activeCam: perspCam,
       controls,
       lighting,
@@ -472,7 +533,6 @@ export default function SceneViewport({
       models,
       visualStates,
       flyAnim: null,
-      lastFollowPos: null,
       mapMode: null,
       mapSceneId: null,
       updateOrthoFrustum,
@@ -484,15 +544,74 @@ export default function SceneViewport({
 
     let rafId = 0;
     let prevTime = performance.now();
-    let prevCameraKey = '';
     let previousShadowTime = 0;
-    const shadowPoses = new Map();
-    const tmpPos = new THREE.Vector3();
-    const tmpQuat = new THREE.Quaternion();
+    const shadowStates = new Map();
     const tmpBeamStart = new THREE.Vector3();
     const tmpPairEnd = new THREE.Vector3();
     const tmpDogTarget = new THREE.Vector3();
-    const fpvForward = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+    const tmpRoofTarget = new THREE.Vector3();
+    const tmpRoofTop = new THREE.Vector3();
+
+    const copySnapToVisual = (vs, s) => {
+      vs.scene_id = s.scene_id;
+      vs.pose.x = s.pose.x;
+      vs.pose.y = s.pose.y;
+      vs.pose.z = s.pose.z;
+      vs.pose.roll = s.pose.roll;
+      vs.pose.pitch = s.pose.pitch;
+      vs.pose.yaw = s.pose.yaw;
+      vs.lift_height = s.lift_height;
+      vs.gimbal_yaw = s.gimbal_yaw;
+      vs.gimbal_pitch = s.gimbal_pitch;
+    };
+
+    const sampleBufferedPose = (buf, renderT, vs) => {
+      const len = buf.length;
+      if (len === 0) return false;
+      if (renderT <= buf[0].t || len === 1) {
+        copySnapToVisual(vs, buf[0]);
+        return true;
+      }
+      const last = buf[len - 1];
+      if (renderT >= last.t) {
+        const extraMs = Math.min(MAX_EXTRAP_MS, renderT - last.t);
+        const prev = buf[len - 2];
+        const span = last.t - prev.t;
+        if (last.speed_mps > 0.02 && extraMs > 0 && span >= 10 && span <= 200) {
+          const frac = extraMs / span;
+          vs.scene_id = last.scene_id;
+          vs.pose.x = last.pose.x + (last.pose.x - prev.pose.x) * frac;
+          vs.pose.y = last.pose.y + (last.pose.y - prev.pose.y) * frac;
+          vs.pose.z = last.pose.z + (last.pose.z - prev.pose.z) * frac;
+          vs.pose.roll = last.pose.roll + shortestAngleDeltaDeg(prev.pose.roll, last.pose.roll) * frac;
+          vs.pose.pitch = last.pose.pitch + shortestAngleDeltaDeg(prev.pose.pitch, last.pose.pitch) * frac;
+          vs.pose.yaw = last.pose.yaw + shortestAngleDeltaDeg(prev.pose.yaw, last.pose.yaw) * frac;
+          vs.lift_height = last.lift_height + (last.lift_height - prev.lift_height) * frac;
+          vs.gimbal_yaw = last.gimbal_yaw + shortestAngleDeltaDeg(prev.gimbal_yaw, last.gimbal_yaw) * frac;
+          vs.gimbal_pitch = last.gimbal_pitch + (last.gimbal_pitch - prev.gimbal_pitch) * frac;
+        } else {
+          copySnapToVisual(vs, last);
+        }
+        return true;
+      }
+      let idx = len - 2;
+      while (idx > 0 && buf[idx].t > renderT) idx--;
+      const s0 = buf[idx];
+      const s1 = buf[idx + 1];
+      const span = s1.t - s0.t;
+      const alpha = span > 1e-3 ? (renderT - s0.t) / span : 1;
+      vs.scene_id = s1.scene_id;
+      vs.pose.x = s0.pose.x + (s1.pose.x - s0.pose.x) * alpha;
+      vs.pose.y = s0.pose.y + (s1.pose.y - s0.pose.y) * alpha;
+      vs.pose.z = s0.pose.z + (s1.pose.z - s0.pose.z) * alpha;
+      vs.pose.roll = s0.pose.roll + shortestAngleDeltaDeg(s0.pose.roll, s1.pose.roll) * alpha;
+      vs.pose.pitch = s0.pose.pitch + shortestAngleDeltaDeg(s0.pose.pitch, s1.pose.pitch) * alpha;
+      vs.pose.yaw = s0.pose.yaw + shortestAngleDeltaDeg(s0.pose.yaw, s1.pose.yaw) * alpha;
+      vs.lift_height = s0.lift_height + (s1.lift_height - s0.lift_height) * alpha;
+      vs.gimbal_yaw = s0.gimbal_yaw + shortestAngleDeltaDeg(s0.gimbal_yaw, s1.gimbal_yaw) * alpha;
+      vs.gimbal_pitch = s0.gimbal_pitch + (s1.gimbal_pitch - s0.gimbal_pitch) * alpha;
+      return true;
+    };
 
     const animate = (now) => {
       rafId = requestAnimationFrame(animate);
@@ -500,25 +619,28 @@ export default function SceneViewport({
       prevTime = now;
 
       const t = threeRef.current;
-      const { viewMode: mode, selectedTerminal: selId, sceneData: sd, followTarget: followId } = stateRef.current;
-      const rawTel = telemetryRef.current;
-      const cs = coopStateRef.current;
-      const pair = alignmentRef.current;
-      const posAlpha = 1 - Math.exp(-dt * 14);
-      const actAlpha = 1 - Math.exp(-dt * 12);
+      const {
+        viewMode: mode,
+        selectedTerminal: selId,
+        sceneData: sd,
+        activeFloor: af,
+        cutaway: cutFlag,
+        observeAutoCutaway: obsCutFlag,
+        enhanced: isEnhanced,
+      } = stateRef.current;
+      const liveSnap = liveTelRef.current?.current;
+      const rawTel = liveSnap?.terminals;
+      const cs = liveSnap?.coopState;
+      const pair = liveSnap?.alignment;
+      const renderT = clockSync.offset !== null ? now - clockSync.offset - BUFFER_DELAY_MS : now;
 
-      // 1. 60Hz smooth interpolation for robots + fixed-buffer trail/plan updates
+      // 1. Time-buffered smooth interpolation for robots + fixed-buffer trail/plan updates
       for (const { id, model, isUgv } of robotDefs) {
         const data = rawTel?.[id];
         if (!data || (sd && data.scene_id !== sd.scene_id)) continue;
 
         let vs = visualStates[id];
-        const snap =
-          !vs ||
-          vs.scene_id !== data.scene_id ||
-          Math.hypot(data.pose.x - vs.pose.x, data.pose.y - vs.pose.y) > 4.0;
-
-        if (snap) {
+        if (!vs) {
           vs = {
             scene_id: data.scene_id,
             pose: { ...data.pose },
@@ -527,34 +649,28 @@ export default function SceneViewport({
             gimbal_pitch: data.extra?.gimbal_pitch ?? 0,
           };
           visualStates[id] = vs;
-        } else {
-          vs.pose.x += (data.pose.x - vs.pose.x) * posAlpha;
-          vs.pose.y += (data.pose.y - vs.pose.y) * posAlpha;
-          vs.pose.z += ((data.pose.z || 0) - (vs.pose.z || 0)) * posAlpha;
-          vs.pose.roll += shortestAngleDeltaDeg(vs.pose.roll || 0, data.pose.roll || 0) * posAlpha;
-          vs.pose.pitch += shortestAngleDeltaDeg(vs.pose.pitch || 0, data.pose.pitch || 0) * posAlpha;
-          vs.pose.yaw += shortestAngleDeltaDeg(vs.pose.yaw || 0, data.pose.yaw || 0) * posAlpha;
-          if (isUgv) {
-            vs.lift_height += ((data.extra?.lift_height ?? 0.8) - vs.lift_height) * actAlpha;
-            vs.gimbal_yaw += shortestAngleDeltaDeg(vs.gimbal_yaw, data.extra?.gimbal_yaw ?? 0) * actAlpha;
-            vs.gimbal_pitch += ((data.extra?.gimbal_pitch ?? 0) - vs.gimbal_pitch) * actAlpha;
-          }
+        }
+        const buf = poseBuffers[id];
+        if (!sampleBufferedPose(buf, renderT, vs)) {
+          vs.scene_id = data.scene_id;
+          Object.assign(vs.pose, data.pose);
+          vs.lift_height = data.extra?.lift_height ?? 0.8;
+          vs.gimbal_yaw = data.extra?.gimbal_yaw ?? 0;
+          vs.gimbal_pitch = data.extra?.gimbal_pitch ?? 0;
         }
 
-        const blended = {
-          ...data,
-          pose: vs.pose,
-          extra:
-            isUgv
-              ? {
-                  ...data.extra,
-                  lift_height: vs.lift_height,
-                  gimbal_yaw: vs.gimbal_yaw,
-                  gimbal_pitch: vs.gimbal_pitch,
-                  pair_alignment_active: Boolean(pair),
-                }
-              : data.extra,
-        };
+        const blended = Object.assign(blendedPayloads[id], data);
+        blended.pose = vs.pose;
+        if (isUgv) {
+          const ex = blendedExtras[id];
+          Object.assign(ex, data.extra);
+          ex.lift_height = vs.lift_height;
+          ex.gimbal_yaw = vs.gimbal_yaw;
+          ex.gimbal_pitch = vs.gimbal_pitch;
+          ex.pair_alignment_active = Boolean(pair);
+          blended.extra = ex;
+        }
+
         if (id === 'ugv_01' && cs?.active && visualStates.dog_01) {
           const dv = visualStates.dog_01;
           tmpDogTarget.set(dv.pose.x, (dv.pose.z || 0) + 0.52, dv.pose.y);
@@ -594,12 +710,24 @@ export default function SceneViewport({
           }
 
           if (data.planned_path && data.planned_path.length >= 1) {
-            const planPts = [
-              [vs.pose.x, (vs.pose.z || 0) + 0.11, vs.pose.y],
-              ...data.planned_path.map(([px, py, pz]) => [px, (pz || 0) + 0.11, py]),
-            ];
-            writePointsToLineBuffer(pb.plan, planPts, true);
-            const endPt = data.planned_path[data.planned_path.length - 1];
+            const plan = data.planned_path;
+            const n = Math.min(plan.length + 1, pb.plan.maxPoints);
+            const arr = pb.plan.positions;
+            arr[0] = vs.pose.x;
+            arr[1] = (vs.pose.z || 0) + 0.11;
+            arr[2] = vs.pose.y;
+            for (let i = 1; i < n; i++) {
+              const pt = plan[i - 1];
+              arr[i * 3] = pt[0];
+              arr[i * 3 + 1] = (pt[2] || 0) + 0.11;
+              arr[i * 3 + 2] = pt[1];
+            }
+            pb.plan.count = n;
+            pb.plan.geometry.setDrawRange(0, n);
+            pb.plan.geometry.attributes.position.needsUpdate = true;
+            if (n >= 2) pb.plan.line.computeLineDistances();
+
+            const endPt = plan[plan.length - 1];
             pb.pulse.group.visible = true;
             pb.pulse.group.position.set(endPt[0], (endPt[2] || 0) + 0.045, endPt[1]);
             const pulseT = (now * 0.0022) % 1;
@@ -614,7 +742,7 @@ export default function SceneViewport({
       }
 
       // 1.5 Update dynamic coop beam anchored exactly to phased-array panel front face center
-      if (cs?.active && visualStates.ugv_01 && visualStates.dog_01 && mode !== 'FPV') {
+      if (cs?.active && visualStates.ugv_01 && visualStates.dog_01) {
         const uv = visualStates.ugv_01;
         const dv = visualStates.dog_01;
         ugv.root.updateMatrixWorld(true);
@@ -628,7 +756,7 @@ export default function SceneViewport({
       } else {
         coopBeam.group.visible = false;
       }
-      const pairVisible = pair && mode !== 'FPV' && sd
+      const pairVisible = pair && sd
         && visualStates.ugv_01?.scene_id === sd.scene_id && visualStates.ugv_02?.scene_id === sd.scene_id;
       if (pairVisible) {
         ugv.beamAnchor.getWorldPosition(tmpBeamStart);
@@ -647,71 +775,98 @@ export default function SceneViewport({
         pairBeam.group.visible = false;
       }
 
-      // 2. Camera mode update (FPV / Smooth Fly-to / Soft Follow / Orbit)
+      // 2. Camera mode update (OBSERVE third-person / 3D Orbit / 2D Ortho)
+      const shadowInterval = isEnhanced ? 60 : 90;
+      const canCheckShadow = mode !== '2D' && now - previousShadowTime >= shadowInterval;
       let shadowPoseChanged = false;
       for (const { id, model, statusTag } of robotDefs) {
         const data = rawTel?.[id];
-        model.root.visible = Boolean(data && (!sd || data.scene_id === sd.scene_id) && (mode !== 'FPV' || id !== selId));
-        statusTag.visible = mode !== 'FPV';
-        const visual = visualStates[id];
-        if (mode !== '2D') {
-          let key = '';
-          if (model.root.visible && visual) {
-            const { pose, lift_height, gimbal_yaw, gimbal_pitch } = visual;
-            key = `${pose.x.toFixed(2)}:${pose.y.toFixed(2)}:${pose.z.toFixed(2)}:${Math.round(pose.yaw)}:${Math.round(pose.pitch)}:${Math.round(pose.roll)}:${lift_height.toFixed(2)}:${Math.round(gimbal_yaw)}:${Math.round(gimbal_pitch)}`;
+        const vis = Boolean(data && (!sd || data.scene_id === sd.scene_id));
+        model.root.visible = vis;
+        statusTag.visible = true;
+        if (canCheckShadow) {
+          const visual = visualStates[id];
+          const prev = shadowStates.get(id);
+          if (!prev || prev.visible !== vis) {
+            shadowPoseChanged = true;
+          } else if (vis && visual) {
+            const p = visual.pose;
+            if (
+              Math.abs(p.x - prev.x) + Math.abs(p.y - prev.y) + Math.abs((p.z || 0) - prev.z) > 0.04 ||
+              Math.abs(shortestAngleDeltaDeg(prev.yaw, p.yaw)) > 3 ||
+              Math.abs(visual.lift_height - prev.lift) > 0.04
+            ) {
+              shadowPoseChanged = true;
+            }
           }
-          if (shadowPoses.get(id) !== key) shadowPoseChanged = true;
-          if (now - previousShadowTime >= 30) shadowPoses.set(id, key);
         }
       }
-      if (mode === 'FPV') {
-        const model = models[selId] || ugv;
-        model.cameraMount.getWorldPosition(tmpPos);
-        model.cameraMount.getWorldQuaternion(tmpQuat).multiply(fpvForward);
-        const cameraKey = `${sd?.scene_id}:${selId}`;
-        const snap = cameraKey !== prevCameraKey || fpvCam.position.distanceToSquared(tmpPos) > 16;
-        const alpha = snap ? 1 : 1 - Math.exp(-dt * 11);
-        fpvCam.position.lerp(tmpPos, alpha);
-        fpvCam.quaternion.slerp(tmpQuat, alpha);
-        prevCameraKey = cameraKey;
-      } else {
-        prevCameraKey = '';
 
-        // Smooth fly-to transition
+      const activeId = TERMINALS[selId] ? selId : 'ugv_01';
+      if (mode === 'OBSERVE') {
+        observeCtrl.update({
+          camera: perspCam,
+          dt,
+          sceneId: sd?.scene_id || '',
+          terminalId: activeId,
+          visualState: visualStates[activeId],
+          rawData: rawTel?.[activeId],
+          occluders: t.observeOccluders,
+          roofVolumes: t.staticScene?.roofVolumes,
+          isUgv: TERMINALS[activeId]?.isUgv ?? true,
+          onAutoCutawayChange: setObserveAutoCutaway,
+        });
+      } else {
         if (t.flyAnim && mode === '3D') {
           const prog = Math.min(1, (now - t.flyAnim.startTime) / t.flyAnim.duration);
           const ease = 1 - Math.pow(1 - prog, 3);
           perspCam.position.lerpVectors(t.flyAnim.startPos, t.flyAnim.endPos, ease);
           controls.target.lerpVectors(t.flyAnim.startTarget, t.flyAnim.endTarget, ease);
           if (prog >= 1) t.flyAnim = null;
-        } else if (followId && mode === '3D') {
-          // Soft delta-follow: tracks robot motion while letting user freely orbit/zoom
-          const vs = visualStates[followId];
-          if (vs) {
-            const cur = new THREE.Vector3(vs.pose.x, (vs.pose.z || 0) + 0.55, vs.pose.y);
-            if (t.lastFollowPos && t.lastFollowId === followId) {
-              const delta = cur.clone().sub(t.lastFollowPos);
-              if (delta.lengthSq() < 16) {
-                controls.target.add(delta);
-                perspCam.position.add(delta);
-              }
-            }
-            t.lastFollowPos = cur;
-            t.lastFollowId = followId;
-          }
-        } else {
-          t.lastFollowPos = null;
-          t.lastFollowId = null;
         }
-
         controls.update();
       }
 
-      if (shadowPoseChanged && now - previousShadowTime >= 30) {
+      if (shadowPoseChanged) {
+        for (const { id, model } of robotDefs) {
+          const visual = visualStates[id];
+          const vis = model.root.visible;
+          shadowStates.set(id, {
+            visible: vis,
+            x: visual?.pose.x ?? 0,
+            y: visual?.pose.y ?? 0,
+            z: visual?.pose.z ?? 0,
+            yaw: visual?.pose.yaw ?? 0,
+            lift: visual?.lift_height ?? 0.8,
+          });
+        }
         renderer.shadowMap.needsUpdate = true;
         previousShadowTime = now;
       }
-      const camera = mode === 'FPV' ? fpvCam : t.activeCam;
+
+      const camera = mode === '2D' ? orthoCam : perspCam;
+      if (t.staticScene) {
+        const effectiveCut = mode === 'OBSERVE' ? cutFlag || obsCutFlag : cutFlag;
+        let roofTarget = controls.target;
+        let roofTop = null;
+        if (mode === 'OBSERVE' && visualStates[activeId]) {
+          const vs = visualStates[activeId];
+          const isUgv = TERMINALS[activeId]?.isUgv ?? true;
+          tmpRoofTarget.set(vs.pose.x, (vs.pose.z || 0) + 0.45, vs.pose.y);
+          tmpRoofTop.set(vs.pose.x, (vs.pose.z || 0) + (isUgv ? Math.max(0.8, vs.lift_height + 0.2) : 0.7), vs.pose.y);
+          roofTarget = tmpRoofTarget;
+          roofTop = tmpRoofTop;
+        }
+        t.staticScene.updateRoofVisibility({
+          mode,
+          cutaway: effectiveCut,
+          activeFloor: af,
+          cameraPos: camera.position,
+          targetPos: roofTarget,
+          focusTopPos: roofTop,
+          dt,
+        });
+      }
       if (lighting.sky.visible) lighting.sky.position.copy(camera.position);
       renderer.render(scene, camera);
     };
@@ -719,10 +874,12 @@ export default function SceneViewport({
 
     return () => {
       cancelAnimationFrame(rafId);
+      unsubscribeTelemetry();
       ro.disconnect();
       controls.removeEventListener('start', onControlStart);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      renderer.domElement.removeEventListener('wheel', handleWheel);
       controls.dispose();
       for (const group of [sceneHolder, obstacleGroup, pathGroup, draftGroup]) {
         disposeGroup(group);
@@ -764,44 +921,52 @@ export default function SceneViewport({
     t.staticScene = buildSceneGroup(sceneData, t.textures);
     t.sceneHolder.add(t.staticScene.root);
     t.floorGroups = t.staticScene.floorGroups;
+    t.observeOccluders = collectObserveOccluders(t.staticScene.root);
+    t.observeCtrl.reset();
+    setObserveAutoCutaway(false);
     const bounds = new THREE.Box3().setFromObject(t.staticScene.root);
     fitSceneShadow(t.lighting, sceneData, Math.min(0, bounds.min.y), Math.max(3, bounds.max.y));
   }, [sceneData]);
 
   useEffect(() => {
     const t = threeRef.current;
-    if (!t?.staticScene) return;
-    t.staticScene.setView(viewMode, cutaway);
+    if (!t?.staticScene || !sceneData) return;
     applySceneLighting(t.scene, t.renderer, t.lighting, sceneData.scene_id, viewMode);
-  }, [sceneData, viewMode, cutaway, is2D]);
+  }, [sceneData, viewMode]);
+
+  useEffect(() => {
+    const t = threeRef.current;
+    if (!t?.staticScene) return;
+    const effectiveCut = observing ? cutaway || observeAutoCutaway : cutaway;
+    t.staticScene.setView(viewMode, effectiveCut);
+    t.renderer.shadowMap.needsUpdate = true;
+  }, [sceneData, viewMode, cutaway, observing, observeAutoCutaway]);
 
   // Camera framing & smooth scene transition
   useEffect(() => {
     const t = threeRef.current;
     if (!t || !sceneData) return;
 
-    t.controls.enabled = !firstPerson;
-    t.pathGroup.visible = t.draftGroup.visible = !firstPerson;
-
-    if (firstPerson) return;
+    t.controls.enabled = !observing;
+    t.pathGroup.visible = t.draftGroup.visible = true;
 
     const sceneChanged = t.mapSceneId !== sceneData.scene_id;
-    const modeChanged = t.mapMode !== viewMode;
+    const prevMode = t.mapMode;
+    const modeChanged = prevMode !== viewMode;
     if (!sceneChanged && !modeChanged) return;
 
     const firstLoad = t.mapSceneId === null;
     t.mapMode = viewMode;
     t.mapSceneId = sceneData.scene_id;
 
-    if (sceneChanged) {
-      setFollowTarget(null);
-      t.lastFollowPos = null;
+    if (!observing) {
+      t.observeCtrl.reset();
+      setObserveAutoCutaway(false);
     }
 
-    const cx = sceneData.width / 2;
-    const cy = sceneData.height / 2;
-
     if (viewMode === '2D') {
+      const cx = sceneData.width / 2;
+      const cy = sceneData.height / 2;
       t.flyAnim = null;
       t.activeCam = t.orthoCam;
       t.orthoCam.position.set(cx, 60, cy);
@@ -814,32 +979,47 @@ export default function SceneViewport({
       const w = containerRef.current?.clientWidth || 800;
       const h = containerRef.current?.clientHeight || 500;
       t.updateOrthoFrustum(w, h);
+    } else if (observing) {
+      t.flyAnim = null;
+      t.activeCam = t.perspCam;
+      t.perspCam.up.set(0, 1, 0);
+      t.observeCtrl.reset();
+      setObserveAutoCutaway(false);
     } else {
       t.activeCam = t.perspCam;
       t.perspCam.up.set(0, 1, 0);
       t.controls.object = t.perspCam;
       t.controls.enableRotate = true;
-      const { pos, target } = getOverviewCamera(sceneData);
-      if (firstLoad || modeChanged) {
+      if (prevMode === 'OBSERVE' && !sceneChanged) {
+        const vs = t.visualStates[stateRef.current.selectedTerminal];
+        if (vs) {
+          t.controls.target.set(vs.pose.x, (vs.pose.z || 0) + 0.55, vs.pose.y);
+        }
         t.flyAnim = null;
-        t.perspCam.position.copy(pos);
-        t.controls.target.copy(target);
         t.controls.update();
       } else {
-        flyTo(pos, target);
+        const { pos, target } = getOverviewCamera(sceneData);
+        if (firstLoad || modeChanged) {
+          t.flyAnim = null;
+          t.perspCam.position.copy(pos);
+          t.controls.target.copy(target);
+          t.controls.update();
+        } else {
+          flyTo(pos, target);
+        }
       }
     }
-  }, [sceneData, viewMode, firstPerson]);
+  }, [sceneData, viewMode, observing]);
 
   // Floor visibility filtering (2D & 3D multi-floor control)
   useEffect(() => {
     const t = threeRef.current;
     if (!t) return;
     Object.entries(t.floorGroups).forEach(([fIdx, group]) => {
-      group.visible = activeFloor === 'ALL' || firstPerson ? true : Number(fIdx) === Number(activeFloor);
+      group.visible = activeFloor === 'ALL' || observing ? true : Number(fIdx) === Number(activeFloor);
     });
     t.renderer.shadowMap.needsUpdate = true;
-  }, [activeFloor, sceneData, firstPerson]);
+  }, [activeFloor, sceneData, observing]);
 
   // Update dynamic obstacles
   useEffect(() => {
@@ -890,10 +1070,10 @@ export default function SceneViewport({
   const hasMultiFloors = (sceneData?.floors?.length || 0) > 1;
 
   return (
-    <div className="viewport-area" style={{ cursor: pickMode && !firstPerson ? 'crosshair' : 'default' }}>
+    <div className="viewport-area" style={{ cursor: pickMode && !observing ? 'crosshair' : 'default' }}>
       <div ref={containerRef} className="viewport-canvas" />
 
-      {pickMode && !firstPerson && (
+      {pickMode && !observing && (
         <div className="pick-banner">
           <span>选点模式：点击地图添加目标点，支持拖拽调视角，按 Esc 退出</span>
           <button onClick={() => onExitPickMode?.()}>退出选点</button>
@@ -904,11 +1084,11 @@ export default function SceneViewport({
         <div className="hud-card">
           <strong>{sceneData?.name || '加载中...'}</strong>
           <div style={{ color: '#5a6d85', marginTop: 2 }}>
-            {firstPerson
-              ? '第一视角 · 随终端移动与转向'
+            {observing
+              ? `观察终端 (${selectedTerminal}) · 全身取景与路线前瞻 · 滚轮微调距离`
               : viewMode === '2D'
-              ? '2D 俯视调度视图 · 点击地图添加航点 · 滚轮缩放/右键平移'
-              : '3D 建筑沙盘 · 左键旋转 / 右键贴地平移 / 点击选点'}
+              ? '2D 地图调度视图 · 点击地图添加航点 · 滚轮缩放/右键平移'
+              : '3D 自由视角 · 左键旋转 / 右键贴地平移 / 点击选点'}
           </div>
         </div>
 
@@ -918,8 +1098,8 @@ export default function SceneViewport({
             {Object.keys(TERMINALS).map((id) => (
               <button key={id} onClick={() => handleFocusRobot(id)}>聚焦 {id}</button>
             ))}
-            <button className={followTarget ? 'active' : ''} onClick={handleToggleFollow}>
-              {followTarget ? `跟随中: ${followTarget}` : '跟随: 关'}
+            <button onClick={() => onViewModeChange?.('OBSERVE')}>
+              观察 {selectedTerminal}
             </button>
             <span style={{ color: '#cbd5e1' }}>|</span>
             <button className={cutaway ? 'active' : ''} onClick={() => setCutaway(true)}>
@@ -931,8 +1111,8 @@ export default function SceneViewport({
           </div>
         )}
 
-        {firstPerson && (
-          <div className="hud-card" style={{ display: 'flex', gap: 6 }}>
+        {observing && (
+          <div className="hud-card" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             {Object.keys(TERMINALS).map((id) => (
               <button
                 key={id}
@@ -940,9 +1120,32 @@ export default function SceneViewport({
                 className={selectedTerminal === id ? 'active' : ''}
                 onClick={() => onSelectTerminal?.(id)}
               >
-                {id} 视角
+                观察 {id}
               </button>
             ))}
+            <button onClick={() => onViewModeChange?.('3D')}>退出观察</button>
+            <span style={{ color: '#cbd5e1' }}>|</span>
+            <button className={cutaway ? 'active' : ''} onClick={() => setCutaway(true)}>
+              剖切矮墙(1.2m)
+            </button>
+            <button className={!cutaway ? 'active' : ''} onClick={() => setCutaway(false)}>
+              真实墙高
+            </button>
+            {observeAutoCutaway && !cutaway && (
+              <span
+                role="status"
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: '#0369a1',
+                  background: '#e0f2fe',
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                }}
+              >
+                遮挡自动剖切中
+              </span>
+            )}
           </div>
         )}
 
@@ -967,7 +1170,7 @@ export default function SceneViewport({
           </div>
         )}
 
-        {hasMultiFloors && !firstPerson && (
+        {hasMultiFloors && !observing && (
           <div className="hud-card" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontWeight: 700, color: '#475569' }}>选点/显示楼层：</span>
             {sceneData.floors.map((f) => (
@@ -1023,4 +1226,6 @@ export default function SceneViewport({
       </div>
     </div>
   );
-}
+});
+
+export default SceneViewport;

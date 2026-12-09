@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Literal
@@ -68,53 +69,56 @@ async def send_telemetry(ws, queue, timeout=0.5):
             await asyncio.wait_for(ws.close(code=1013), timeout)
 
 
+def _build_telemetry_payload(events: list[Dict[str, Any]], server_mono_ms: float) -> Dict[str, Any]:
+    with engine.lock:
+        formatted_terminals = {
+            tid: adapter.format_telemetry(term.to_telemetry())
+            for tid, term in engine.terminals.items()
+        }
+        return {
+            "type": "telemetry",
+            "scene_id": engine.current_scene.scene_id,
+            "speed_multiplier": engine.speed_multiplier,
+            "timestamp_ms": int(time.time() * 1000),
+            "server_mono_ms": round(server_mono_ms, 1),
+            "obstacles": [o.model_dump() for o in engine.dynamic_obstacles],
+            "terminals": formatted_terminals,
+            "coop_state": adapter.format_coop_state(engine.coordinator.state),
+            "alignment_mode": engine.alignment_mode,
+            "pair_alignment": engine.pair_alignment,
+            "collection": engine.collection.snapshot() if engine.collection else None,
+            "dual_align_demo": engine.dual_align_demo.snapshot() if engine.dual_align_demo else None,
+            "events": events,
+        }
+
+
 async def _simulation_loop() -> None:
-    tick_dt = 0.05  # 20 Hz simulation tick
-    broadcast_interval = 1.0 / 15.0  # 15 Hz telemetry push
+    tick_interval = 0.05  # 20 Hz synchronized simulation & telemetry tick
     loop = asyncio.get_running_loop()
-    next_tick = next_broadcast = loop.time()
+    next_tick = loop.time()
+    last_tick = next_tick - tick_interval
 
     while True:
         now = loop.time()
-        if now >= next_tick:
-            try:
-                engine.step(tick_dt)
-            except sqlite3.Error as exc:
-                log.exception("仿真存储写入失败")
-                engine.fail_collection_storage(exc)
-            try:
-                platform_v2_bridge.tick()
-            except sqlite3.Error:
-                log.exception("上位任务存储写入失败")
-            next_tick = max(next_tick + tick_dt, now + 0.005)
+        step_dt = min(0.12, max(0.005, now - last_tick))
+        last_tick = now
+        try:
+            engine.step(step_dt)
+        except sqlite3.Error as exc:
+            log.exception("仿真存储写入失败")
+            engine.fail_collection_storage(exc)
+        try:
+            platform_v2_bridge.tick()
+        except sqlite3.Error:
+            log.exception("上位任务存储写入失败")
 
-        if now >= next_broadcast:
-            next_broadcast = max(next_broadcast + broadcast_interval, now + 0.005)
-            new_events = [adapter.format_event(e) for e in engine.drain_pending_events()]
-            if ws_clients:
-                snapshot = engine.get_snapshot()
-                # Format each terminal telemetry via PlatformAdapter
-                formatted_terminals = {
-                    tid: adapter.format_telemetry(term.to_telemetry())
-                    for tid, term in engine.terminals.items()
-                }
-                payload = {
-                    "type": "telemetry",
-                    "scene_id": snapshot["scene_id"],
-                    "speed_multiplier": snapshot["speed_multiplier"],
-                    "timestamp_ms": snapshot["timestamp_ms"],
-                    "obstacles": snapshot["obstacles"],
-                    "terminals": formatted_terminals,
-                    "coop_state": adapter.format_coop_state(engine.coordinator.state),
-                    "alignment_mode": snapshot["alignment_mode"],
-                    "pair_alignment": snapshot["pair_alignment"],
-                    "collection": snapshot["collection"],
-                    "dual_align_demo": snapshot["dual_align_demo"],
-                    "events": new_events,
-                }
-                broadcast_telemetry(payload)
+        new_events = [adapter.format_event(e) for e in engine.drain_pending_events()]
+        if ws_clients:
+            payload = _build_telemetry_payload(new_events, now * 1000.0)
+            broadcast_telemetry(payload)
 
-        await asyncio.sleep(max(0, min(next_tick, next_broadcast) - loop.time()))
+        next_tick = max(next_tick + tick_interval, now + 0.005)
+        await asyncio.sleep(max(0.0, next_tick - loop.time()))
 
 
 @asynccontextmanager
@@ -444,26 +448,10 @@ async def ws_telemetry(ws: WebSocket) -> None:
     receiver = asyncio.create_task(receive())
     try:
         # Send immediate initial snapshot
-        snap = engine.get_snapshot()
-        queue.put_nowait(
-            {
-                "type": "telemetry",
-                "scene_id": snap["scene_id"],
-                "speed_multiplier": snap["speed_multiplier"],
-                "timestamp_ms": snap["timestamp_ms"],
-                "obstacles": snap["obstacles"],
-                "terminals": {
-                    tid: adapter.format_telemetry(term.to_telemetry())
-                    for tid, term in engine.terminals.items()
-                },
-                "coop_state": adapter.format_coop_state(engine.coordinator.state),
-                "alignment_mode": snap["alignment_mode"],
-                "pair_alignment": snap["pair_alignment"],
-                "collection": snap["collection"],
-                "dual_align_demo": snap["dual_align_demo"],
-                "events": [adapter.format_event(e) for e in list(engine.events)[-80:]],
-            }
-        )
+        loop = asyncio.get_running_loop()
+        with engine.lock:
+            initial_events = [adapter.format_event(e) for e in list(engine.events)[-80:]]
+        queue.put_nowait(_build_telemetry_payload(initial_events, loop.time() * 1000.0))
         await asyncio.wait((sender, receiver), return_when=asyncio.FIRST_COMPLETED)
     finally:
         ws_clients.pop(ws, None)

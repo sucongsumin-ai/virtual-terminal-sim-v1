@@ -1,6 +1,6 @@
 import React from 'react';
 
-export default function TopBar({
+const TopBar = React.memo(function TopBar({
   scenes,
   currentSceneId,
   viewMode,
@@ -26,7 +26,7 @@ export default function TopBar({
             borderRadius: 99,
           }}
         >
-          {wsConnected ? '● 15Hz 实时连接' : '○ 连接断开'}
+          {wsConnected ? '● 20Hz 实时连接' : '○ 连接断开'}
         </span>
       </div>
 
@@ -49,13 +49,13 @@ export default function TopBar({
         <div className="ctrl-group">
           <span className="ctrl-label">视角</span>
           <button className={viewMode === '2D' ? 'active' : ''} onClick={() => onViewModeChange('2D')}>
-            2D 俯视
+            2D 地图
           </button>
           <button className={viewMode === '3D' ? 'active' : ''} onClick={() => onViewModeChange('3D')}>
-            3D 立体
+            3D 自由视角
           </button>
-          <button aria-pressed={viewMode === 'FPV'} className={viewMode === 'FPV' ? 'active' : ''} onClick={() => onViewModeChange('FPV')}>
-            第一视角
+          <button aria-pressed={viewMode === 'OBSERVE'} className={viewMode === 'OBSERVE' ? 'active' : ''} onClick={() => onViewModeChange('OBSERVE')}>
+            观察终端
           </button>
         </div>
 
@@ -76,4 +76,6 @@ export default function TopBar({
       </div>
     </header>
   );
-}
+});
+
+export default TopBar;

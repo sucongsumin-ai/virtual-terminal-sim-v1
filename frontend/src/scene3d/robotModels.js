@@ -387,12 +387,6 @@ export function createUgvModel(terminalId, accentColor) {
   addMesh(root, new RoundedBoxGeometry(0.14, 0.058, 0.22, 2, 0.012), matCharcoal, [-0.25, 0.577, 0]).name = 'BatteryPack';
   addMesh(root, new RoundedBoxGeometry(0.014, 0.014, 0.1, 1, 0.004), matStatusGreen, [-0.322, 0.585, 0], [0, 0, 0], false);
 
-  // Onboard FPV camera mount (clear forward view from front edge of top deck)
-  const cameraMount = new THREE.Object3D();
-  cameraMount.userData.exportExclude = true;
-  cameraMount.position.set(0.36, 0.64, 0);
-  root.add(cameraMount);
-
   // =========================================================================
   // 4. Clean 4-Level Mechanical Hierarchy (Zero Front Obstruction):
   //    Level 1: Multi-stage Carbon Telescopic Mast (strictly below turntable)
@@ -636,7 +630,7 @@ export function createUgvModel(terminalId, accentColor) {
     tag.update(t.terminal_id, t.task_state, t.battery_pct, accentColor);
   };
 
-  return { root, cameraMount, beamAnchor, applyTelemetry, chassisReady };
+  return { root, beamAnchor, applyTelemetry, chassisReady };
 }
 
 export function createDogModel() {
@@ -707,11 +701,6 @@ export function createDogModel() {
   addMesh(body, new THREE.CylinderGeometry(0.076, 0.086, 0.03, 20), matGraphite, [0.22, 0.182, 0]);
   addMesh(body, new THREE.CylinderGeometry(0.068, 0.068, 0.052, 20), matSensor, [0.22, 0.222, 0]);
   addMesh(body, new THREE.CylinderGeometry(0.07, 0.07, 0.018, 20), matAlloy, [0.22, 0.254, 0]);
-
-  // Onboard FPV camera mount
-  const cameraMount = new THREE.Object3D();
-  cameraMount.position.set(0.58, 0.14, 0);
-  body.add(cameraMount);
 
   // 2. Four articulated legs
   const hipOffsetY = -0.045;
@@ -811,5 +800,5 @@ export function createDogModel() {
     tag.update(t.terminal_id, t.task_state, t.battery_pct, '#d97706');
   };
 
-  return { root, cameraMount, applyTelemetry };
+  return { root, applyTelemetry };
 }

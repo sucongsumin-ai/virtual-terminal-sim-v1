@@ -16,7 +16,7 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
   const openings = new THREE.Group();
   openings.userData.fullHeight = true;
   interior.userData.detail = true;
-  overhead.userData.fullHeight = true;
+  overhead.userData.overheadRoof = true;
   floor.add(interior, overhead, openings);
   const materials = {
     dark: new THREE.MeshStandardMaterial({ color: 0x38454a, roughness: 0.72 }),
@@ -36,6 +36,7 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
   };
   const batches = new Map();
   const ceilingPieces = [];
+  const ceilingRects = [];
 
   // Dimensions are world metres. Like the scene JSON, ground Y becomes Three.js Z.
   function box(group, material, x, y, z, width, depth, height) {
@@ -178,6 +179,7 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
       continue;
     }
     if (!design.ceiling_zones.includes(id)) continue;
+    ceilingRects.push({ minX: x, maxX: x + w, minZ: y, maxZ: y + h });
     const cx = x + w / 2, cy = y + h / 2;
     const east = id === 'east_return';
     const span = east ? h : w;
@@ -208,14 +210,14 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
       if (Math.round(offset / design.fixture_spacing - 0.5) % 3 === 0) {
         const light = new THREE.PointLight(0xfff2dc, 11, 9);
         light.position.set(lx, design.ceiling_z - 0.16, ly);
-        overhead.add(light);
+        interior.add(light);
       }
     }
     ceilingStrip((span + lastOpening) / 2, 0, span - lastOpening, opening);
   }
   for (const marker of design.exit_signs) {
     sign(`${marker.arrow} 安全出口`, marker.x, marker.y, 2.72, 0.65, 0.154,
-      THREE.MathUtils.degToRad(marker.heading), '#14804d', '#f1fff6', overhead);
+      THREE.MathUtils.degToRad(marker.heading), '#14804d', '#f1fff6', openings);
   }
 
   const matrix = new THREE.Matrix4();
@@ -238,4 +240,15 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
       group.add(mesh);
     }
   }
+  return ceilingRects.length
+    ? [{
+        group: overhead,
+        kind: 'ceiling',
+        floorIdx: 0,
+        floorY: 0,
+        ceilingY: design.ceiling_z,
+        rects: ceilingRects,
+        hideOnOverview: true,
+      }]
+    : [];
 }

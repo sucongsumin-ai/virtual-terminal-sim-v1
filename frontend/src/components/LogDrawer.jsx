@@ -5,7 +5,7 @@ function fmtTime(ms) {
   return d.toTimeString().slice(0, 8);
 }
 
-export default function LogDrawer({ logs, onClear }) {
+const LogDrawer = React.memo(function LogDrawer({ logs, onClear }) {
   const [expanded, setExpanded] = useState(true);
   const [filter, setFilter] = useState('ALL');
 
@@ -52,4 +52,6 @@ export default function LogDrawer({ logs, onClear }) {
       )}
     </section>
   );
-}
+});
+
+export default LogDrawer;

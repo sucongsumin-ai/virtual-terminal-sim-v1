@@ -1,13 +1,13 @@
 {
   "scene_id": "stairwell_2f",
   "name": "多层楼梯间与连廊",
-  "description": "1F 走廊 (z=0.0m) → 折返楼梯与半层平台 (z=1.8m) → 2F 连廊 (z=3.6m)，直观演示异构跨楼层能力",
+  "description": "1F 前厅与充电区 (z=0.0m) → 两跑折返楼梯与半层转向平台 (z=1.8m) → 2F 连廊 (z=3.6m)",
   "width": 36.0,
   "height": 18.0,
   "grid_resolution": 0.5,
   "floors": [
-    { "floor_id": "1F", "floor_idx": 0, "name": "1F 走廊 (0.0m)", "elevation_z": 0.0 },
-    { "floor_id": "2F", "floor_idx": 1, "name": "2F 连廊 (3.6m)", "elevation_z": 3.6 }
+    { "floor_id": "1F", "floor_idx": 0, "name": "1F 前厅与走廊 (0.0m)", "elevation_z": 0.0 },
+    { "floor_id": "2F", "floor_idx": 1, "name": "2F 连廊与楼梯口 (3.6m)", "elevation_z": 3.6 }
   ],
   "zones": [
     {
@@ -16,15 +16,15 @@
       "terrain": "FLAT_ROAD",
       "x": 1.0, "y": 3.0, "w": 23.0, "h": 12.0,
       "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "1F 走廊"
+      "label": "1F 前厅与短走廊"
     },
     {
       "id": "f1_charging",
       "floor_idx": 0,
       "terrain": "CHARGING_ZONE",
-      "x": 1.5, "y": 7.5, "w": 2.5, "h": 3.0,
+      "x": 1.2, "y": 11.4, "w": 2.8, "h": 3.2,
       "z_start": 0.0, "z_end": 0.0, "slope_axis": null, "steps": 0,
-      "label": "1F 充电区"
+      "label": "1F 靠墙充电区"
     },
     {
       "id": "stairs_flight_1",
@@ -40,7 +40,7 @@
       "terrain": "STAIRS",
       "x": 30.0, "y": 4.0, "w": 4.5, "h": 10.0,
       "z_start": 1.8, "z_end": 1.8, "slope_axis": null, "steps": 0,
-      "label": "1.5F 半层平台 (1.8m)"
+      "label": "1.5F 半层转向平台 (1.8m)"
     },
     {
       "id": "half_landing_f1",
@@ -48,7 +48,7 @@
       "terrain": "STAIRS",
       "x": 30.0, "y": 10.0, "w": 4.5, "h": 4.0,
       "z_start": 1.8, "z_end": 1.8, "slope_axis": null, "steps": 0,
-      "label": "1.5F 上段平台"
+      "label": "1.5F 上段衔接区"
     },
     {
       "id": "stairs_flight_2",
@@ -64,32 +64,45 @@
       "terrain": "FLAT_ROAD",
       "x": 1.0, "y": 3.0, "w": 23.0, "h": 12.0,
       "z_start": 3.6, "z_end": 3.6, "slope_axis": null, "steps": 0,
-      "label": "2F 连廊"
+      "label": "2F 连廊与前厅"
     }
   ],
   "portals": [
     { "from_floor": 0, "to_floor": 1, "x": 32.0, "y": 12.0, "z": 1.8 }
   ],
   "structures": [
-    { "type": "wall", "floor_idx": 0, "x": 0.5, "y": 2.5, "w": 34.5, "h": 0.4, "z": 0.0, "height_z": 3.6, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 0.5, "y": 15.1, "w": 34.5, "h": 0.4, "z": 0.0, "height_z": 3.6, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 0.5, "y": 2.5, "w": 0.4, "h": 13.0, "z": 0.0, "height_z": 7.0, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 34.6, "y": 2.5, "w": 0.4, "h": 13.0, "z": 0.0, "height_z": 7.0, "blocks": true },
-    { "type": "wall", "floor_idx": 0, "x": 24.0, "y": 7.6, "w": 5.8, "h": 2.8, "z": 0.0, "height_z": 3.6, "blocks": true, "label": "楼梯井中隔墙" },
-    { "type": "pillar", "floor_idx": 0, "x": 12.0, "y": 8.6, "w": 0.8, "h": 0.8, "z": 0.0, "height_z": 3.6, "blocks": true },
-    { "type": "charging_pile", "floor_idx": 0, "x": 1.0, "y": 8.3, "w": 0.7, "h": 1.4, "z": 0.0, "height_z": 1.6, "blocks": false },
-    { "type": "railing", "floor_idx": 1, "x": 0.9, "y": 2.8, "w": 23.1, "h": 0.2, "z": 3.6, "height_z": 1.1, "blocks": true },
-    { "type": "railing", "floor_idx": 1, "x": 0.9, "y": 15.0, "w": 23.1, "h": 0.2, "z": 3.6, "height_z": 1.1, "blocks": true },
-    { "type": "pillar", "floor_idx": 1, "x": 12.0, "y": 8.6, "w": 0.8, "h": 0.8, "z": 3.6, "height_z": 3.0, "blocks": true },
-    { "type": "wall", "floor_idx": 1, "x": 24.0, "y": 3.0, "w": 6.0, "h": 7.4, "z": 3.6, "height_z": 0.8, "blocks": true, "label": "2F 楼梯井护栏" }
+    { "type": "wall", "floor_idx": 0, "x": 0.5, "y": 2.5, "w": 34.5, "h": 0.4, "z": 0.0, "height_z": 7.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 0.5, "y": 15.1, "w": 34.5, "h": 0.4, "z": 0.0, "height_z": 7.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 0.5, "y": 2.5, "w": 0.4, "h": 13.0, "z": 0.0, "height_z": 7.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 34.6, "y": 2.5, "w": 0.4, "h": 13.0, "z": 0.0, "height_z": 7.2, "blocks": true },
+    { "type": "wall", "floor_idx": 0, "x": 24.0, "y": 8.6, "w": 6.0, "h": 0.45, "z": 0.0, "height_z": 7.2, "blocks": true, "label": "楼梯井中隔墙" },
+    { "type": "wall", "floor_idx": 0, "x": 10.5, "y": 10.8, "w": 3.5, "h": 0.4, "z": 0.0, "height_z": 3.6, "blocks": true, "label": "1F 南侧隔断墙" },
+    { "type": "pillar", "floor_idx": 0, "x": 8.0, "y": 2.9, "w": 0.45, "h": 0.45, "z": 0.0, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 16.0, "y": 2.9, "w": 0.45, "h": 0.45, "z": 0.0, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 23.55, "y": 2.9, "w": 0.45, "h": 0.45, "z": 0.0, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 8.0, "y": 14.65, "w": 0.45, "h": 0.45, "z": 0.0, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 16.0, "y": 14.65, "w": 0.45, "h": 0.45, "z": 0.0, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 0, "x": 23.55, "y": 14.65, "w": 0.45, "h": 0.45, "z": 0.0, "height_z": 3.6, "blocks": true },
+    { "type": "charging_pile", "floor_idx": 0, "x": 1.0, "y": 12.6, "w": 0.7, "h": 1.4, "z": 0.0, "height_z": 1.6, "blocks": false },
+    { "type": "railing", "floor_idx": 1, "x": 0.9, "y": 2.85, "w": 23.1, "h": 0.16, "z": 3.6, "height_z": 1.1, "blocks": true },
+    { "type": "railing", "floor_idx": 1, "x": 0.9, "y": 15.0, "w": 23.1, "h": 0.16, "z": 3.6, "height_z": 1.1, "blocks": true },
+    { "type": "pillar", "floor_idx": 1, "x": 8.0, "y": 2.9, "w": 0.45, "h": 0.45, "z": 3.6, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 1, "x": 16.0, "y": 2.9, "w": 0.45, "h": 0.45, "z": 3.6, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 1, "x": 23.55, "y": 2.9, "w": 0.45, "h": 0.45, "z": 3.6, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 1, "x": 8.0, "y": 14.65, "w": 0.45, "h": 0.45, "z": 3.6, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 1, "x": 16.0, "y": 14.65, "w": 0.45, "h": 0.45, "z": 3.6, "height_z": 3.6, "blocks": true },
+    { "type": "pillar", "floor_idx": 1, "x": 23.55, "y": 14.65, "w": 0.45, "h": 0.45, "z": 3.6, "height_z": 3.6, "blocks": true },
+    { "type": "railing", "floor_idx": 1, "x": 23.9, "y": 3.0, "w": 0.2, "h": 7.4, "z": 3.6, "height_z": 1.05, "blocks": true, "label": "2F 楼梯井西侧护栏" },
+    { "type": "railing", "floor_idx": 1, "x": 24.0, "y": 10.25, "w": 6.0, "h": 0.2, "z": 3.6, "height_z": 1.05, "blocks": true, "label": "2F 楼梯井护栏" }
   ],
   "spawns": {
-    "ugv_01": { "x": 5.5, "y": 9.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
-    "ugv_02": { "x": 8.5, "y": 9.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
-    "dog_01": { "x": 5.5, "y": 6.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+    "ugv_01": { "x": 5.5, "y": 8.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
+    "ugv_02": { "x": 8.5, "y": 8.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0 },
+    "dog_01": { "x": 5.5, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
   },
+  "dual_align_route": [[7.5, 11.0], [13.5, 12.8], [17.5, 10.0]],
   "charging_points": [
-    { "id": "CHG_1F", "name": "1F 走廊充电桩", "x": 2.8, "y": 9.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
+    { "id": "CHG_1F", "name": "1F 靠墙充电桩", "x": 2.8, "y": 13.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0 }
   ],
   "preset_obstacle": {
     "id": "OBS_STAIR_1F",
@@ -102,10 +115,11 @@
     "floor_idx": 0
   },
   "waypoints": [
-    { "point_id": "P01", "name": "1F_西侧起点", "x": 6.0, "y": 9.0, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P01", "name": "1F_西侧前厅", "x": 6.0, "y": 8.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
     { "point_id": "P02", "name": "1F_走廊中段", "x": 15.0, "y": 11.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P03", "name": "1F_楼梯口", "x": 22.0, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
-    { "point_id": "P04", "name": "1.5F_半层平台", "x": 32.0, "y": 9.0, "z": 1.8, "yaw": 90.0, "floor_idx": 0, "terrain": "STAIRS" },
+    { "point_id": "P03_UGV", "name": "1F_机器车楼梯等待位", "x": 20.6, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P03", "name": "1F_楼梯入口", "x": 22.0, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "terrain": "FLAT_ROAD" },
+    { "point_id": "P04", "name": "1.5F_半层转向平台", "x": 32.0, "y": 9.0, "z": 1.8, "yaw": 90.0, "floor_idx": 0, "terrain": "STAIRS" },
     { "point_id": "P05", "name": "2F_楼梯出口", "x": 22.0, "y": 12.2, "z": 3.6, "yaw": 180.0, "floor_idx": 1, "terrain": "FLAT_ROAD" },
     { "point_id": "P06", "name": "2F_连廊中段", "x": 15.0, "y": 12.0, "z": 3.6, "yaw": 180.0, "floor_idx": 1, "terrain": "FLAT_ROAD" },
     { "point_id": "P07", "name": "2F_西端观测点", "x": 5.5, "y": 6.5, "z": 3.6, "yaw": 180.0, "floor_idx": 1, "terrain": "FLAT_ROAD" }
@@ -118,8 +132,8 @@
       "task_type": "TERRAIN_REACH",
       "loop_count": 1,
       "waypoints": [
-        { "point_id": "P03", "name": "1F_楼梯口", "x": 22.0, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
-        { "point_id": "P04", "name": "1.5F_半层平台", "x": 32.0, "y": 9.0, "z": 1.8, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P03", "name": "1F_楼梯入口", "x": 22.0, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 1 },
+        { "point_id": "P04", "name": "1.5F_半层转向平台", "x": 32.0, "y": 9.0, "z": 1.8, "yaw": 90.0, "floor_idx": 0, "dwell_sec": 1 },
         { "point_id": "P07", "name": "2F_西端观测点", "x": 5.5, "y": 6.5, "z": 3.6, "yaw": 180.0, "floor_idx": 1, "dwell_sec": 4, "action": { "posture": "TILT_15" } }
       ]
     },
@@ -131,7 +145,7 @@
       "loop_count": 1,
       "waypoints": [
         { "point_id": "P02", "name": "1F_走廊中段", "x": 15.0, "y": 11.5, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.2, "gimbal_yaw": 60.0 } },
-        { "point_id": "P03_UGV", "name": "1F_楼梯口侧方", "x": 20.6, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.4, "gimbal_yaw": -45.0 } }
+        { "point_id": "P03_UGV", "name": "1F_机器车楼梯等待位", "x": 20.6, "y": 5.8, "z": 0.0, "yaw": 0.0, "floor_idx": 0, "dwell_sec": 4, "action": { "lift_height": 2.4, "gimbal_yaw": -45.0 } }
       ]
     },
     {

@@ -103,8 +103,8 @@ export function applySceneLighting(scene, renderer, lighting, sceneId, mode) {
   renderer.toneMappingExposure = is2D ? 1.06 : profile.exposure;
   scene.background = MAP_COLOR;
   lighting.sky.visible = Boolean(outdoor) && !is2D;
-  // Overview cameras sit much farther away than a camera mounted on the robot.
-  lighting.fog.density = (outdoor?.fog ?? 0) * (mode === 'FPV' ? 1 : 0.38);
+  // Overview cameras sit much farther away than an observe camera close to the robot.
+  lighting.fog.density = (outdoor?.fog ?? 0) * (mode === 'OBSERVE' ? 0.55 : 0.38);
   scene.fog = lighting.sky.visible ? lighting.fog : null;
   renderer.shadowMap.enabled = !is2D;
   renderer.shadowMap.needsUpdate = true;
