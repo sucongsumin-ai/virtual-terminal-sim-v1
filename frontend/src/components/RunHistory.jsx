@@ -81,6 +81,10 @@ export default function RunHistory({ scenes, onClose }) {
       <p>{record.nodes.join(' / ')} · {record.external_task_id || record.run_id}</p>
       <p>{time(record.started_at)} 至 {time(record.ended_at)} · 耗时 {record.summary.duration_s ?? '—'} s</p>
       <p>采样 {record.summary.sample_count ?? record.sample_count} · LoS {percent(record.summary.los_ratio)}
+        {' · 平均速率 '}{record.summary.avg_rate_mbps == null ? '—' : `${record.summary.avg_rate_mbps.toFixed(0)} Mbps（理论上限）`}
+        {' · 平均路损 '}{record.summary.avg_path_loss_db == null ? '—' : `${record.summary.avg_path_loss_db.toFixed(1)} dB`}
+        {' · 平均 SNR '}{record.summary.avg_snr_db == null ? '—' : `${record.summary.avg_snr_db.toFixed(1)} dB`}
+        {' · 平均穿墙数 '}{record.summary.avg_blocked_walls == null ? '—' : `${record.summary.avg_blocked_walls.toFixed(1)} 堵`}
         {' · 平均角误差 '}{record.summary.mean_alignment_error_deg?.toFixed(2) ?? '—'}°</p>
       <div className="history-exports">
         <a href={api.exportRun(record.run_id, 'json')} download>导出 JSON</a>

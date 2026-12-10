@@ -28,10 +28,12 @@ export function createSceneTextures() {
         const noise = seed / 4294967296 - 0.5;
         const mottling = Math.sin((x + y * 3) * 2 * Math.PI / size) * Math.cos(y * 8 * Math.PI / size);
         const grain = finish.brushed ? Math.sin(y * Math.PI / 4) * 0.3 + noise * 0.3 : noise;
+        // P2-2：地面瓷砖缝线加深一档。贴图是灰度图，缝线灰度 168→148（朝 #94a3b8 方向），
+        // 只动颜色贴图（第 0 通道）这一格，凹凸/粗糙度贴图不动，墙体颜色不动。
         const grout = finish.tiled && (x % (size / 2) < 2 || y % (size / 2) < 2);
         const aggregate = finish.tiled && noise > 0.45 ? 30 : 0;
         const values = [
-          grout ? 168 : 239 + grain * finish.grain * 2 + mottling * finish.grain / 3 - aggregate,
+          grout ? 148 : 239 + grain * finish.grain * 2 + mottling * finish.grain / 3 - aggregate,
           grout ? 103 : 139 + grain * 43 + mottling * 14 - aggregate,
           grout ? 211 : finish.roughness * 255 + grain * 24 + mottling * 8,
         ];

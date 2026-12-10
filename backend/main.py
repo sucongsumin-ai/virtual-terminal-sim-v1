@@ -88,6 +88,7 @@ def _build_telemetry_payload(events: list[Dict[str, Any]], server_mono_ms: float
             "pair_alignment": engine.pair_alignment,
             "collection": engine.collection.snapshot() if engine.collection else None,
             "dual_align_demo": engine.dual_align_demo.snapshot() if engine.dual_align_demo else None,
+            "link_compare": engine.link_compare.snapshot() if engine.link_compare else None,
             "events": events,
         }
 
@@ -319,6 +320,26 @@ def start_dual_align_demo(req: DualAlignDemoRequest):
 def cancel_dual_align_demo(req: CancelDualAlignDemoRequest):
     try:
         return engine.cancel_dual_align_demo(req.demo_id)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+
+
+@app.post("/api/v1/link-compare")
+def start_link_compare():
+    """链路对比演示：同一对点位，杆高 0.8 m vs 2.2 m 各跑一次定点采集。"""
+    try:
+        return engine.start_link_compare()
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+    except sqlite3.Error as exc:
+        log.exception("无法建立链路对比演示记录")
+        raise HTTPException(503, detail="运行记录暂不可写，对比演示未启动") from exc
+
+
+@app.post("/api/v1/link-compare/cancel")
+def cancel_link_compare():
+    try:
+        return engine.cancel_link_compare()
     except CollectionBusy as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 

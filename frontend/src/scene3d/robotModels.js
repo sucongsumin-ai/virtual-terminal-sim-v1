@@ -53,16 +53,19 @@ function extrudeProfile(points, depth, bevel = 0.018) {
   return geo;
 }
 
-// Shared radial contact shadow texture for grounded architectural-model feel
+// Shared radial contact shadow texture for grounded architectural-model feel.
+// P2-3：地面阴影加深——贴图中心灰度不变，网格透明度改到 0.49，使中心有效不透明度
+// 约 0.49×0.72 ≈ 0.35（原来 0.34×0.72 ≈ 0.24，报告里说的“约 0.2”）；
+// 渐变中段 0.58→0.70，阴影边缘更柔和。
 let sharedShadowTex = null;
-function createContactShadow(rx, rz, opacity = 0.36) {
+function createContactShadow(rx, rz, opacity = 0.49) {
   if (!sharedShadowTex) {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const ctx = c.getContext('2d');
     const g = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
     g.addColorStop(0, 'rgba(15, 23, 42, 0.72)');
-    g.addColorStop(0.58, 'rgba(15, 23, 42, 0.28)');
+    g.addColorStop(0.7, 'rgba(15, 23, 42, 0.28)');
     g.addColorStop(1, 'rgba(15, 23, 42, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
@@ -80,6 +83,50 @@ function createContactShadow(rx, rz, opacity = 0.36) {
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.016;
   return mesh;
+}
+
+// P2-2：终端脚下深色圆盘（直径 1.2 m，rgba(15,23,42,0.18) 贴地）+ 一圈终端颜色描边
+// （RingGeometry 0.56→0.6 m，约 4 px 宽），让白车在白地上有边界。
+// 圆盘放在接触阴影平面（y=0.016）之下，阴影的柔和边缘仍盖在圆盘上面。
+// 残留（审阅第六节问题 2）：2D 下终端图标放大到 28 px + 深色描边 2 px——
+// 圆盘半径 0.6→0.64 m、终端色环 0.60→0.64 m，外面再加一圈深灰蓝描边环
+// （RingGeometry 0.64→0.75 m，环宽 0.11 m ≈ 2 px，#334155，全站已有色），
+// 图标总直径 1.5 m，在 2D 初始缩放（房间占宽 80%，约 19.8 px/m）下约 30 px。
+// 3D/OBSERVE 下圆盘只大 7%，描边环是细描边，不改 P2-2 的深色圆盘口径量级。
+// 残留2：白环（#ffffff）在 2D 浅色地面上对比度低，改深灰蓝 #334155——
+// 浅色地面上深色环清晰，3D/OBSERVE 下深色地面/阴影上仍可见（需截图核对）。
+function createGroundDisc(colorHex) {
+  const group = new THREE.Group();
+  group.userData.exportExclude = true;
+  const disc = new THREE.Mesh(
+    new THREE.CircleGeometry(0.64, 48),
+    new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.18, depthWrite: false })
+  );
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.y = 0.012;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.6, 0.64, 48),
+    new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.013;
+  const whiteEdge = new THREE.Mesh(
+    new THREE.RingGeometry(0.64, 0.75, 48),
+    new THREE.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
+  );
+  whiteEdge.rotation.x = -Math.PI / 2;
+  whiteEdge.position.y = 0.014;
+  group.add(disc, ring, whiteEdge);
+  return group;
+}
+
+// P2-3：终端正上方暖色点光（#fff7ed，强度取天花板灯 11 的一半 5.5），让车顶有高光。
+// 高度 3.0 m，始终高于杆顶（最高 2.5 m + 面板半高 0.18 m）；不投射阴影，不新增灯光面板。
+function createTopWarmLight() {
+  const light = new THREE.PointLight(0xfff7ed, 5.5, 6, 2);
+  light.position.set(0, 3.0, 0);
+  light.userData.exportExclude = true;
+  return light;
 }
 
 function applyPose(root, { x, y, z, roll, pitch, yaw }) {
@@ -124,19 +171,23 @@ function createStatusTag(initialTitle) {
     ctx.textBaseline = 'middle';
     ctx.fillText(id, 18, 33);
 
+    // P2-5：浮标画布字体按内容分——名字、状态用界面字体（Segoe UI），
+    // 电量是数字用 Consolas；电量绿统一成 #16a34a（不用亮绿 #4ade80）。
     ctx.fillStyle = state === 'ERROR' ? '#fca5a5' : '#93c5fd';
-    ctx.font = 'bold 17px Consolas, monospace';
+    ctx.font = 'bold 17px "Segoe UI", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(state, 156, 33);
 
-    ctx.fillStyle = batteryPct < 25 ? '#f87171' : '#4ade80';
+    ctx.fillStyle = batteryPct < 25 ? '#f87171' : '#16a34a';
+    ctx.font = 'bold 17px Consolas, monospace';
     ctx.textAlign = 'right';
     ctx.fillText(`${Math.round(batteryPct)}%`, 262, 33);
 
     tex.needsUpdate = true;
   };
 
-  update(initialTitle, 'IDLE', 100, '#3b82f6');
+  // P2-5：蓝色全站只留一个 #1d6ce0，初始描边色不用 #3b82f6。
+  update(initialTitle, 'IDLE', 100, '#1d6ce0');
   return { sprite, update };
 }
 
@@ -206,9 +257,14 @@ export function createUgvModel(terminalId, accentColor) {
   root.rotation.order = 'YZX';
 
   // Soft ground contact shadow matching 1:1 AgileX UMR footprint (0.82 x 0.70m)
-  const shadow = createContactShadow(0.62, 0.48, 0.34);
+  // P2-3：接触阴影不透明度 0.34→0.49（中心有效约 0.35）。
+  const shadow = createContactShadow(0.62, 0.48, 0.49);
   shadow.userData.exportExclude = true;
   root.add(shadow);
+
+  // P2-2：脚下深色圆盘（ugv 蓝描边）+ P2-3：正上方暖色点光。
+  root.add(createGroundDisc(accentColor));
+  root.add(createTopWarmLight());
 
   const fallback = new THREE.Group();
   fallback.name = 'ProceduralChassis';
@@ -230,7 +286,9 @@ export function createUgvModel(terminalId, accentColor) {
   const matRubber = matStd(0x151a20, 0.9, 0.05);
   const matAmberLed = matStd(0xfbbf24, 0.22, 0.1, { emissive: 0xf59e0b, emissiveIntensity: 0.85 });
   const matSensorDark = matStd(0x0b121a, 0.16, 0.48);
-  const matStatusGreen = matStd(0x4ade80, 0.25, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.8 });
+  // 残留：USRP 状态灯材质色统一成电量绿 #16a34a（原亮绿 0x4ade80），
+  // 只改材质色，发光色/发光强度/其他参数不变。
+  const matStatusGreen = matStd(0x16a34a, 0.25, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.8 });
   const matUsrpBlue = matStd(0x1d4e89, 0.38, 0.32);
   const matArrayFront = new THREE.MeshStandardMaterial({
     map: getPhasedArrayTexture(),
@@ -638,7 +696,12 @@ export function createDogModel() {
   root.rotation.order = 'YZX';
 
   // Soft ground contact shadow ring
-  root.add(createContactShadow(0.62, 0.42, 0.32));
+  // P2-3：接触阴影不透明度 0.32→0.49（中心有效约 0.35）。
+  root.add(createContactShadow(0.62, 0.42, 0.49));
+
+  // P2-2：脚下深色圆盘（狗橙色描边 #ea580c，复用 :root --dog）+ P2-3：正上方暖色点光。
+  root.add(createGroundDisc('#ea580c'));
+  root.add(createTopWarmLight());
 
   const body = new THREE.Group();
   root.add(body);

@@ -35,6 +35,8 @@ export const api = {
   cancelCollection: (run_id) => request('/collection/cancel', { method: 'POST', body: JSON.stringify({ run_id }) }),
   startDualAlignDemo: (scene_id) => request('/demo/dual-align', { method: 'POST', body: JSON.stringify({ scene_id }) }),
   cancelDualAlignDemo: (demo_id) => request('/demo/dual-align/cancel', { method: 'POST', body: JSON.stringify({ demo_id }) }),
+  startLinkCompare: () => request('/link-compare', { method: 'POST' }),
+  cancelLinkCompare: () => request('/link-compare/cancel', { method: 'POST' }),
   getRuns: (filters, signal) => request('/runs?' + new URLSearchParams(
     Object.entries(filters).filter(([, value]) => value !== '')
   ).toString(), { signal }),

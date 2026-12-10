@@ -5,8 +5,41 @@ function fmtTime(ms) {
   return d.toTimeString().slice(0, 8);
 }
 
+// 日志里的 UUID 一律只留前 8 位，避免一行被 task_id 占满。
+function shortenUuids(text) {
+  return text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, (m) => m.slice(0, 8));
+}
+
+function LogLine({ item }) {
+  // 日志 JSON 默认隐藏，只留一句话摘要，点一下才展开看详情。
+  const [showPayload, setShowPayload] = useState(false);
+  const hasPayload = item.payload && Object.keys(item.payload).length > 0;
+  const payloadText = hasPayload ? shortenUuids(JSON.stringify(item.payload, null, 2)) : '';
+  return (
+    <div className="log-line">
+      <span className="log-time">{fmtTime(item.timestamp_ms)}</span>
+      <span className={`log-cat ${item.category}`}>{item.category}</span>
+      <span className="log-summary">{item.summary}</span>
+      {hasPayload && (
+        <button
+          type="button"
+          className="log-payload-toggle"
+          aria-expanded={showPayload}
+          onClick={() => setShowPayload((v) => !v)}
+        >
+          {showPayload ? '收起详情 ▴' : '详情 ▾'}
+        </button>
+      )}
+      {showPayload && hasPayload && (
+        <pre className="log-payload-details">{payloadText}</pre>
+      )}
+    </div>
+  );
+}
+
 const LogDrawer = React.memo(function LogDrawer({ logs, onClear }) {
-  const [expanded, setExpanded] = useState(true);
+  // 默认收起：日志是给调试看的，默认只留 34px 标题条，不挤占 3D 画面。
+  const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState('ALL');
 
   const filtered = filter === 'ALL' ? logs : logs.filter((l) => l.category === filter);
@@ -38,14 +71,7 @@ const LogDrawer = React.memo(function LogDrawer({ logs, onClear }) {
             <div style={{ color: '#64748b', padding: '12px 0' }}>暂无日志记录...</div>
           ) : (
             filtered.map((item) => (
-              <div key={item.event_id} className="log-line">
-                <span className="log-time">{fmtTime(item.timestamp_ms)}</span>
-                <span className={`log-cat ${item.category}`}>{item.category}</span>
-                <span className="log-summary">{item.summary}</span>
-                {item.payload && Object.keys(item.payload).length > 0 && (
-                  <span className="log-payload">{JSON.stringify(item.payload)}</span>
-                )}
-              </div>
+              <LogLine key={item.event_id} item={item} />
             ))
           )}
         </div>

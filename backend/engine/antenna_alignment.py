@@ -77,7 +77,17 @@ def segment_hits_box(start, end, low, high):
     return exit > 1e-9 and entry < 1 - 1e-9
 
 
-def blocked(start, end, scene, obstacles):
+def count_blockers(start, end, scene, obstacles):
+    """射线穿过的遮挡物数量（数墙，第二阶段）。
+
+    计数规则（通信专家方案 2.1 节）：按足迹去重。同一 ``(x, y, w, h, floor_idx)``
+    的多段构件只计 1 堵——例如 ``corridor_lab`` 里 Lab-101 观测窗是墙（0–1.0 m）
+    + 高窗（1.0–2.4 m）两段叠起来的同一面墙，射线穿过它只计 1 堵；玻璃隔断 +
+    其 0.05 m 底墙同样计 1 堵。动态障碍物每个计 1 堵。
+    几何判断本身与 ``blocked()`` 一阶段的完全一致，只把“穿到即返回”改成
+    “计数后继续扫”。不按材质区分损耗（玻璃与墙同价，假设值）。
+    """
+    seen = set()
     for item in scene.structures:
         if not item.get("blocks", True):
             continue
@@ -91,13 +101,17 @@ def blocked(start, end, scene, obstacles):
                 height = 3.0
         if segment_hits_box(start, end, (x, y, z),
                             (x + item["w"], y + item["h"], z + height)):
-            return True
+            seen.add((x, y, item["w"], item["h"], item.get("floor_idx", 0)))
     for item in obstacles:
         half_w, half_h = item.w / 2, item.h / 2
         if segment_hits_box(start, end, (item.x - half_w, item.y - half_h, item.z),
                             (item.x + half_w, item.y + half_h, item.z + DYNAMIC_OBSTACLE_HEIGHT)):
-            return True
-    return False
+            seen.add(("dynamic", item.id, item.x, item.y))
+    return len(seen)
+
+
+def blocked(start, end, scene, obstacles):
+    return count_blockers(start, end, scene, obstacles) > 0
 
 
 def pair_metrics(terms, scene, obstacles, threshold_deg=ALIGN_THRESHOLD_DEG):
@@ -107,11 +121,13 @@ def pair_metrics(terms, scene, obstacles, threshold_deg=ALIGN_THRESHOLD_DEG):
     if length > 1e-9:
         for index, (normal, ray) in enumerate(((normal_a, subtract(b, a)), (normal_b, subtract(a, b)))):
             errors[index] = degrees(acos(max(-1.0, min(1.0, dot(normal, ray) / length))))
+    walls = count_blockers(a, b, scene, obstacles)
     return {
         "distance_3d_m": length,
         "ugv_01_angle_error_deg": errors[0],
         "ugv_02_angle_error_deg": errors[1],
         "is_aligned": dist(pivot_a, pivot_b) > 2 * PANEL_FRONT_OFFSET and all(
             error is not None and error < threshold_deg for error in errors),
-        "los_status": "NLoS" if blocked(a, b, scene, obstacles) else "LoS",
+        "los_status": "NLoS" if walls > 0 else "LoS",
+        "blocked_walls": walls,
     }

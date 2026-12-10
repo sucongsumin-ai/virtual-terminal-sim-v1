@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -14,6 +14,80 @@ const MAX_TRAIL_POINTS = 450;
 const MAX_PLAN_POINTS = 256;
 const BUFFER_DELAY_MS = 75;
 const MAX_EXTRAP_MS = 60;
+
+// P2-1：2D 俯视房间名标签（zone id → 中文名）。只标有把握的房间；
+// 太小的区域（充电区 2×1.5 m、窄过道 1.1 m 宽、门槛/留空、整块草坪底）不标，
+// 字放不下反而糊。标签用 DOM 覆盖层（不用 3D Sprite，避免 OBSERVE 同类问题）。
+const ROOM_LABELS = {
+  // corridor_lab 科研楼 1F
+  west_lobby: '电梯厅',
+  main_corridor: '主走廊',
+  east_return: '东端转角',
+  lab101: '实验室 101',
+  lab102: '实验室 102',
+  lab103: '实验室 103',
+  meeting: '会议室',
+  equipment: '设备间',
+  // stairwell_2f 多层楼梯间
+  f1_corridor: '一层走廊',
+  f2_corridor: '二层走廊',
+  stairs_flight_1: '楼梯',
+  stairs_flight_2: '楼梯',
+  half_landing_f0: '楼梯间',
+  half_landing_f1: '楼梯间',
+  f1_charging: '充电区',
+  // campus_mixed 室外园区
+  central_plaza: '中心广场',
+  road_north: '北环道',
+  road_south: '南环道',
+  road_west: '西环道',
+  road_east: '东环道',
+  charging_shed_zone: '充电棚',
+  // hybrid_building 室内外一体化
+  indoor_hall: '室内大厅',
+  outdoor_plaza: '室外广场',
+  west_ramp: '西侧坡道',
+  east_stairs: '东侧楼梯',
+  plaza_grass_island: '中央绿化带',
+  indoor_charging: '充电区',
+};
+
+// 残留（审阅第六节问题 3）：房间包围盒 = 全部 zone 的并集（回落到场景宽高）。
+// 2D 初始缩放与正交相机居中都以它为准，不是整块 40×15 的场景外框。
+function getRoomBounds(sceneData) {
+  if (!sceneData) return null;
+  if (sceneData.zones?.length) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const z of sceneData.zones) {
+      const x = z.x ?? 0;
+      const y = z.y ?? 0;
+      const w = z.w ?? 0;
+      const h = z.h ?? 0;
+      if (x < minX) minX = x;
+      if (x + w > maxX) maxX = x + w;
+      if (y < minY) minY = y;
+      if (y + h > maxY) maxY = y + h;
+    }
+    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      return {
+        x0: minX,
+        x1: maxX,
+        y0: minY,
+        y1: maxY,
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        w: maxX - minX,
+        h: maxY - minY,
+      };
+    }
+  }
+  const sw = sceneData.width ?? 40;
+  const sh = sceneData.height ?? 15;
+  return { x0: 0, x1: sw, y0: 0, y1: sh, cx: sw / 2, cy: sh / 2, w: sw, h: sh };
+}
 
 // Shortest signed angle difference in degrees (-180..180) to prevent +/-180 spin glitch
 function shortestAngleDeltaDeg(currentDeg, targetDeg) {
@@ -82,15 +156,15 @@ function createCoopBeam(pairMode = false) {
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
 
-  // Midpoint distance badge sprite
+  // Midpoint badge sprite (pair mode: wider canvas, the label also carries the rate)
   const canvas = document.createElement('canvas');
-  canvas.width = 192;
+  canvas.width = pairMode ? 320 : 192;
   canvas.height = 54;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-  sprite.scale.set(pairMode ? 1.34 : 1.65, pairMode ? 0.38 : 0.46, 1);
+  sprite.scale.set(pairMode ? 2.13 : 1.65, pairMode ? 0.36 : 0.46, 1);
 
   const group = new THREE.Group();
   group.add(line, sprite);
@@ -112,7 +186,9 @@ function createCoopBeam(pairMode = false) {
   group.visible = false;
 
   let lastText = '';
-  const update = (p1, p2, distM, mode = 'LOCKED') => {
+  // extra（双车链路专用）：{ colorHex, dashed, label }，颜色按链路等级，
+  // NLoS 时红色虚线，中点浮标写 SNR + 等级（如“NLoS · SNR 56 dB · 中”）。
+  const update = (p1, p2, distM, mode = 'LOCKED', extra = null) => {
     positions[0] = p1[0];
     positions[1] = p1[1];
     positions[2] = p1[2];
@@ -124,16 +200,18 @@ function createCoopBeam(pairMode = false) {
 
     const isWarn = mode === 'WARN';
     const isAligning = mode === 'ALIGNING';
-    material.color.setHex(isWarn ? 0xef4444 : isAligning ? 0xf59e0b : 0x10b981);
-    material.gapSize = pairMode && !isWarn ? 0 : 0.18;
+    const colorHex = extra?.colorHex ?? (isWarn ? 0xef4444 : isAligning ? 0xf59e0b : 0x10b981);
+    const dashed = extra?.dashed ?? !(pairMode && !isWarn);
+    material.color.setHex(colorHex);
+    material.gapSize = dashed ? 0.18 : 0;
     if (pairMode) {
       material.opacity = isWarn ? 0.92 : 0.72;
       cones[0].material.color.copy(material.color);
     }
 
     sprite.position.set((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 + (pairMode ? 0.64 : 0.34), (p1[2] + p2[2]) / 2);
-    const label = `${distM.toFixed(1)} m${isWarn ? ' !' : ''}`;
-    const key = `${label}|${mode}`;
+    const label = extra?.label ?? `${distM.toFixed(1)} m${isWarn ? ' !' : ''}`;
+    const key = `${label}|${colorHex}|${dashed}`;
     if (key !== lastText) {
       lastText = key;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -143,7 +221,7 @@ function createCoopBeam(pairMode = false) {
         ? 'rgba(180, 83, 9, 0.9)'
         : 'rgba(15, 118, 110, 0.9)';
       ctx.beginPath();
-      ctx.roundRect(4, 4, 184, 46, 12);
+      ctx.roundRect(4, 4, canvas.width - 8, 46, 12);
       ctx.fill();
       ctx.strokeStyle = isWarn ? '#fca5a5' : isAligning ? '#fcd34d' : '#5eead4';
       ctx.lineWidth = 3;
@@ -152,13 +230,19 @@ function createCoopBeam(pairMode = false) {
       ctx.font = 'bold 24px Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, 96, 28);
+      ctx.fillText(label, canvas.width / 2, 28);
       tex.needsUpdate = true;
     }
     group.visible = true;
   };
 
-  return { group, update, cones };
+  // OBSERVE 下相机离终端只有约 3.5 m，固定世界尺寸的中点浮标同样会挡视线
+  // （与状态浮标同类问题）；隐藏浮标只影响 3D 牌子，链路数字仍在右侧卡片里。
+  const setBadgeVisible = (visible) => {
+    sprite.visible = visible;
+  };
+
+  return { group, update, cones, setBadgeVisible };
 }
 
 const SceneViewport = React.memo(function SceneViewport({
@@ -186,6 +270,108 @@ const SceneViewport = React.memo(function SceneViewport({
   const [observeAutoCutaway, setObserveAutoCutaway] = useState(false);
   const [enhanced, setEnhanced] = useState(false);
   const [exportStatus, setExportStatus] = useState(null);
+  // 3D 聚焦的终端（点「聚焦 ugv_01/ugv_02」后）：链路 HUD 只在聚焦/跟随下显示，
+  // 全景下不显示；用户一拖动镜头即取消聚焦。
+  const [focusedId, setFocusedId] = useState(null);
+  // 链路 HUD 的两个 DOM 芯片（ugv_01 / ugv_02 头顶），由渲染循环直接定位，不走 React 重渲染。
+  const linkHudElsRef = useRef({});
+  // P2-1：2D 房间名标签的 DOM 元素与列表，同样由渲染循环按正交相机投影定位。
+  const roomLabelElsRef = useRef({});
+  const roomLabelsRef = useRef([]);
+  // P2-1：2D 房间名标签列表（随场景/楼层变）。只取有名字且够大的房间（w、h 均 ≥ 2.5 m），
+  // 楼层过滤跟 2D 楼层显隐一致（activeFloor 为 ALL 时全显）。
+  const roomLabelList = useMemo(() => {
+    if (!sceneData?.zones) return [];
+    return sceneData.zones
+      .filter((z) => ROOM_LABELS[z.id] && (z.w ?? 0) >= 2.5 && (z.h ?? 0) >= 2.5)
+      .filter((z) => activeFloor === 'ALL' || (z.floor_idx ?? 0) === Number(activeFloor))
+      .map((z) => ({
+        key: `${sceneData.scene_id}:${z.id}`,
+        label: ROOM_LABELS[z.id],
+        x: z.x + z.w / 2,
+        z: z.y + z.h / 2,
+        // 残留2：只有“电梯厅”与 P01 航点撞（中心只差 1 m）。
+        // 该标签改窄排两行（“电梯”/“厅”，宽 24 px），字形右缘
+        // 离 P01 圆左缘约 1 px，位置（房间中心）不动。
+        narrow: z.id === 'west_lobby',
+        // 评审后整改 P06：只有“东端转角”与 P06 航点撞（标签中心与
+        // P06 中心横向重合、纵向只差约 0.5 m ≈ 10 px，26 px 的圆盖住
+        // “端转”二字）。标签整体上移 24 px 让开圆（标签半高约 10 px，
+        // 上移后标签下缘离圆上缘约 11 px），标签中心仍在房间内、一眼
+        // 认得出是哪个房间。不动航点（场景数据），不改 z-index（不让
+        // 标签白底盖住航点圆），不试窄排两行（纵向压，两行只会压更多）。
+        // 偏移量是屏幕像素，与缩放无关。
+        // 评审后整改 P01（续）：左对齐只修好了第二行“厅”（间隙 6.8 px），
+        // 但字形级量测发现第一行“梯”右半一直被 P01 圆盖住（1280 下重叠
+        // 5.2 px、1152 下 7.9 px，残留 2 验收只量了“厅”所以漏测，旧截图
+        // 放大看“梯”右半确实被吃掉）。“电梯”占满整行内容宽，盒内对齐
+        // 移不动它，缩圆/缩字都让不开，只能把标签盒整体移开。单上移
+        // 16 px 在 1280 让开了、却在 1152 顶到 P08（1152 下 P08 与 P01
+        // 两圆之间垂直窗口只剩 19.4 px、装不下 17 px 高的字形），故改
+        // 左 6 px + 上 14 px：两宽度下“梯”字形离两圆都 ≥3.8 px，“厅”
+        // 间隙 6.8/4.1 px 不变；标签中心仍在 7×7 m 电梯厅房间内，横向
+        // 只偏 0.3 m。任务书“不移动标签中心”按字面做不到——该约束是
+        // 按“只有厅 0.8 px 间隙”的旧认识写的，新发现的梯重叠没有不
+        // 动中心的修法；此处取最小移动，见验收文件。
+        dxPx: z.id === 'west_lobby' ? -6 : 0,
+        dyPx: z.id === 'east_return' ? -24 : z.id === 'west_lobby' ? -14 : 0,
+      }));
+  }, [sceneData, activeFloor]);
+
+  useEffect(() => {
+    roomLabelsRef.current = roomLabelList;
+  }, [roomLabelList]);
+
+  // 残留（审阅第六节问题 2）：2D 航点 DOM 标记——空心圆 + 数字（P01/P02/P03
+  // 直接写在圆里，12 px），不用 3D Sprite 药丸（2D 下已在 sceneBuilder.setView
+  // 里隐藏）。狗专用航点（楼梯/草地/窄道）用橙色边框+橙字，其余蓝色；
+  // 终端用 3D 脚下圆盘 + 白描边，航点用空心圆——形状区分，不只用颜色区分。
+  // 楼层过滤跟房间标签一致（activeFloor 为 ALL 时全显）。
+  const waypointMarkerElsRef = useRef({});
+  const waypointMarkersRef = useRef([]);
+  const waypointMarkerList = useMemo(() => {
+    if (!sceneData?.waypoints) return [];
+    return sceneData.waypoints
+      .filter((wp) => activeFloor === 'ALL' || (wp.floor_idx ?? 0) === Number(activeFloor))
+      .map((wp) => ({
+        key: `${sceneData.scene_id}:${wp.point_id}`,
+        label: wp.point_id,
+        x: wp.x,
+        z: wp.y,
+        dogOnly: ['STAIRS', 'GRASS_GRAVEL', 'NARROW_PASS'].includes(wp.terrain),
+      }));
+  }, [sceneData, activeFloor]);
+
+  useEffect(() => {
+    waypointMarkersRef.current = waypointMarkerList;
+  }, [waypointMarkerList]);
+  // OBSERVE 模式下跟随终端的状态（名字/状态/电量），由右上角 DOM 芯片显示；
+  // 遥测经 ref 以 20 Hz 到达，这里 500 ms 采样一次即可，避免高频重渲染。
+  const [observeTag, setObserveTag] = useState(null);
+
+  useEffect(() => {
+    if (!observing) {
+      setObserveTag(null);
+      return undefined;
+    }
+    const read = () => {
+      const d = liveTelRef.current?.current?.terminals?.[selectedTerminal];
+      if (!d) return;
+      const next = {
+        id: d.terminal_id || selectedTerminal,
+        state: d.task_state || '—',
+        battery: Math.round(d.battery_pct ?? 0),
+      };
+      setObserveTag((prev) =>
+        prev && prev.id === next.id && prev.state === next.state && prev.battery === next.battery
+          ? prev
+          : next
+      );
+    };
+    read();
+    const timer = setInterval(read, 500);
+    return () => clearInterval(timer);
+  }, [observing, selectedTerminal]);
 
   const containerRef = useRef(null);
   const liveTelRef = useRef(liveTelemetryRef);
@@ -214,6 +400,7 @@ const SceneViewport = React.memo(function SceneViewport({
     cutaway,
     observeAutoCutaway,
     enhanced,
+    focusedId,
   };
 
   const threeRef = useRef(null);
@@ -259,6 +446,7 @@ const SceneViewport = React.memo(function SceneViewport({
   const handleFocusOverview = () => {
     const sd = stateRef.current.sceneData;
     if (!sd) return;
+    setFocusedId(null);
     if (stateRef.current.viewMode === 'OBSERVE') {
       onViewModeChange?.('3D');
     }
@@ -271,6 +459,7 @@ const SceneViewport = React.memo(function SceneViewport({
     const data = liveTelRef.current?.current?.terminals?.[tid];
     if (!t || !data) return;
     if (stateRef.current.viewMode !== 'OBSERVE') {
+      setFocusedId(tid);
       const target = new THREE.Vector3(data.pose.x, (data.pose.z || 0) + 0.55, data.pose.y);
       const offset = TERMINALS[tid].isUgv ? new THREE.Vector3(-4.2, 3.6, 4.8) : new THREE.Vector3(-3.6, 3.1, 4.2);
       flyTo(target.clone().add(offset), target);
@@ -433,6 +622,7 @@ const SceneViewport = React.memo(function SceneViewport({
     // Cancel camera fly-to as soon as user starts interacting manually
     const onControlStart = () => {
       if (threeRef.current) threeRef.current.flyAnim = null;
+      setFocusedId(null);
     };
     controls.addEventListener('start', onControlStart);
 
@@ -485,18 +675,36 @@ const SceneViewport = React.memo(function SceneViewport({
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
     renderer.domElement.addEventListener('wheel', handleWheel, { passive: true });
 
+    // 残留（审阅第六节问题 3）：2D 初始缩放改成让房间占画面宽 80%——
+    // 以房间包围盒（全部 zone 的并集）为准，frustum 宽 = 房间宽 / 0.8；
+    // 上下留白目标各约 40 px：frustum 高 ≥ 房间高 / ((h-80)/h)，取宽高两约束
+    // 的较大者（不裁剪房间）。
+    // 残留2 定论：80% 宽度定值，上下留白约 221 px（实测）——两者不可兼得，
+    // 不是实现问题，是纵横比算死的：房间 37.75×13.75 m（纵横比 2.75），
+    // 视口约 932×714（纵横比 1.31）。保 80% 宽时 frustum 高 47.2/1.31
+    // ≈ 36.2 m，房间高占 13.75/36.2 ≈ 38%，即约 272 px，上下各剩
+    // 约 221 px（实测）；
+    // 要上下各留 40 px，房间高需占 634 px，缩放 46.1 px/m，房间宽
+    // 37.75 m 需 1740 px，超出视口 932 px，必裁掉近一半房间。折中值
+    // 不存在有意义的中间点（宽 90% 时留白仍约 204 px，宽 70% 时仍约
+    // 240 px，留白对宽度不敏感），故定 80% 宽 + 全部房间可见为准，
+    // 40 px 留白目标作废，不再列为残留。
     const updateOrthoFrustum = (w, h) => {
       const sd = stateRef.current.sceneData;
-      const sw = sd ? sd.width : 40;
-      const sh = sd ? sd.height : 20;
+      const bounds = getRoomBounds(sd);
+      const roomW = bounds ? bounds.w : 40;
+      const roomH = bounds ? bounds.h : 15;
       const aspect = w / Math.max(1, h);
-      const pad = 1.16;
-      let halfH = (sh * pad) / 2;
-      let halfW = halfH * aspect;
-      if (halfW < (sw * pad) / 2) {
-        halfW = (sw * pad) / 2;
-        halfH = halfW / aspect;
+      const fitW = roomW / 0.8;
+      const fitH = roomH / Math.max(0.05, (h - 80) / h);
+      let frustumW = fitW;
+      let frustumH = fitW / aspect;
+      if (frustumH < fitH) {
+        frustumH = fitH;
+        frustumW = fitH * aspect;
       }
+      const halfW = frustumW / 2;
+      const halfH = frustumH / 2;
       orthoCam.left = -halfW;
       orthoCam.right = halfW;
       orthoCam.top = halfH;
@@ -551,6 +759,8 @@ const SceneViewport = React.memo(function SceneViewport({
     const tmpDogTarget = new THREE.Vector3();
     const tmpRoofTarget = new THREE.Vector3();
     const tmpRoofTop = new THREE.Vector3();
+    const tmpHudPos = new THREE.Vector3();
+    let lastHudTextAt = 0;
 
     const copySnapToVisual = (vs, s) => {
       vs.scene_id = s.scene_id;
@@ -753,6 +963,7 @@ const SceneViewport = React.memo(function SceneViewport({
         const ugvAlign = rawTel?.ugv_01?.extra?.align_state;
         const beamMode = cs.link_status === 'WARN' ? 'WARN' : ugvAlign === 'ALIGNING' ? 'ALIGNING' : 'LOCKED';
         coopBeam.update(p1, p2, d3, beamMode);
+        coopBeam.setBadgeVisible(mode !== 'OBSERVE');
       } else {
         coopBeam.group.visible = false;
       }
@@ -761,8 +972,23 @@ const SceneViewport = React.memo(function SceneViewport({
       if (pairVisible) {
         ugv.beamAnchor.getWorldPosition(tmpBeamStart);
         models.ugv_02.beamAnchor.getWorldPosition(tmpPairEnd);
-        const beamMode = pair.los_status === 'NLoS' ? 'WARN' : pair.is_aligned ? 'LOCKED' : 'ALIGNING';
-        pairBeam.update(tmpBeamStart.toArray(), tmpPairEnd.toArray(), pair.distance_3d_m, beamMode);
+        // 波束颜色按链路等级（优绿 / 中黄 / 差红），NLoS 强制红色虚线；
+        // 中点浮标写主信号 SNR + 等级。
+        const isNlos = pair.los_status === 'NLoS';
+        const gradeColor = pair.link_grade === '中' ? 0xf59e0b : pair.link_grade === '差' ? 0xef4444 : 0x10b981;
+        const beamMode = isNlos ? 'WARN' : pair.is_aligned ? 'LOCKED' : 'ALIGNING';
+        // 中点浮标写主信号 SNR + 等级（2026-12-10：速率恒撞 100 Mbps 封顶，
+        // 不再用速率作主信号；速率已封顶，看 SNR）。
+        const snrText = pair.snr_db == null ? '—' : `${pair.snr_db.toFixed(0)}`;
+        const gradeText = pair.link_grade || '—';
+        pairBeam.update(tmpBeamStart.toArray(), tmpPairEnd.toArray(), pair.distance_3d_m, beamMode, {
+          colorHex: isNlos ? 0xef4444 : pair.is_aligned ? gradeColor : 0xf59e0b,
+          dashed: isNlos || !pair.is_aligned,
+          label: isNlos
+            ? `NLoS · SNR ${snrText} dB · ${gradeText}`
+            : `${pair.distance_3d_m.toFixed(1)} m · SNR ${snrText} dB · ${gradeText}`,
+        });
+        pairBeam.setBadgeVisible(mode !== 'OBSERVE');
         const length = Math.min(pair.distance_3d_m * 0.42, 3.2);
         pairBeam.cones.forEach((cone, index) => {
           cone.visible = mode !== '2D' && length > 0;
@@ -783,7 +1009,11 @@ const SceneViewport = React.memo(function SceneViewport({
         const data = rawTel?.[id];
         const vis = Boolean(data && (!sd || data.scene_id === sd.scene_id));
         model.root.visible = vis;
-        statusTag.visible = true;
+        // OBSERVE 下相机离终端只有约 3.5 m，固定世界尺寸（2.1×0.5 m）的
+        // 3D 浮标会占画面宽约 40% 并压在视线中央（见检查报告 8.3 第 1 条）；
+        // OBSERVE 时隐藏全部 3D 浮标，跟随终端的信息改由右上角 DOM 芯片显示。
+        // 3D 全景 / 2D 俯视不受影响，浮标保持原样。
+        statusTag.visible = mode !== 'OBSERVE';
         if (canCheckShadow) {
           const visual = visualStates[id];
           const prev = shadowStates.get(id);
@@ -868,6 +1098,86 @@ const SceneViewport = React.memo(function SceneViewport({
         });
       }
       if (lighting.sky.visible) lighting.sky.position.copy(camera.position);
+
+      // 3. Link HUD chips (A5)：只在 OBSERVE 跟随 / 3D 聚焦下显示，全景和 2D 下不显示。
+      // 芯片直接定位到终端头顶（投影到屏幕），字小，不用 3D billboard。
+      const showLinkHud = mode !== '2D' && Boolean(pair) && (mode === 'OBSERVE' || Boolean(stateRef.current.focusedId));
+      const hudTextDue = now - lastHudTextAt > 500;
+      for (const id of ['ugv_01', 'ugv_02']) {
+        const el = linkHudElsRef.current[id];
+        if (!el) continue;
+        const vs = visualStates[id];
+        if (!showLinkHud || !vs) {
+          if (el.style.display !== 'none') el.style.display = 'none';
+          continue;
+        }
+        tmpHudPos.set(vs.pose.x, (vs.pose.z || 0) + Math.max(0.8, vs.lift_height) + 0.55, vs.pose.y);
+        tmpHudPos.project(camera);
+        if (tmpHudPos.z > 1 || tmpHudPos.z < -1) {
+          el.style.display = 'none';
+          continue;
+        }
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const x = (tmpHudPos.x * 0.5 + 0.5) * w;
+        const y = (-tmpHudPos.y * 0.5 + 0.5) * h;
+        if (x < -60 || x > w + 60 || y < -24 || y > h + 24) {
+          el.style.display = 'none';
+          continue;
+        }
+        el.style.display = 'block';
+        el.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+        if (hudTextDue) {
+          const snr = pair.snr_db == null ? '—' : pair.snr_db.toFixed(0);
+          el.textContent = `SNR ${snr} dB · ${pair.link_grade || '—'} · 速率已封顶`;
+        }
+      }
+      if (hudTextDue) lastHudTextAt = now;
+
+      // P2-1：2D 房间名标签定位（DOM 覆盖层，随正交相机投影走；非 2D 时隐藏）。
+      for (const room of roomLabelsRef.current) {
+        const el = roomLabelElsRef.current[room.key];
+        if (!el) continue;
+        if (mode !== '2D') {
+          if (el.style.display !== 'none') el.style.display = 'none';
+          continue;
+        }
+        tmpHudPos.set(room.x, 0.05, room.z);
+        tmpHudPos.project(camera);
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const x = (tmpHudPos.x * 0.5 + 0.5) * w;
+        const y = (-tmpHudPos.y * 0.5 + 0.5) * h;
+        if (x < 0 || x > w || y < 0 || y > h) {
+          if (el.style.display !== 'none') el.style.display = 'none';
+          continue;
+        }
+        el.style.display = 'block';
+        el.style.transform = `translate(-50%, -50%) translate(${(x + (room.dxPx || 0)).toFixed(1)}px, ${(y + (room.dyPx || 0)).toFixed(1)}px)`;
+      }
+
+      // 残留（审阅第六节问题 2）：2D 航点 DOM 标记定位（与房间标签同一投影方式；非 2D 时隐藏）。
+      for (const wp of waypointMarkersRef.current) {
+        const el = waypointMarkerElsRef.current[wp.key];
+        if (!el) continue;
+        if (mode !== '2D') {
+          if (el.style.display !== 'none') el.style.display = 'none';
+          continue;
+        }
+        tmpHudPos.set(wp.x, 0.05, wp.z);
+        tmpHudPos.project(camera);
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const x = (tmpHudPos.x * 0.5 + 0.5) * w;
+        const y = (-tmpHudPos.y * 0.5 + 0.5) * h;
+        if (x < 0 || x > w || y < 0 || y > h) {
+          if (el.style.display !== 'none') el.style.display = 'none';
+          continue;
+        }
+        el.style.display = 'block';
+        el.style.transform = `translate(-50%, -50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+      }
+
       renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(animate);
@@ -965,8 +1275,10 @@ const SceneViewport = React.memo(function SceneViewport({
     }
 
     if (viewMode === '2D') {
-      const cx = sceneData.width / 2;
-      const cy = sceneData.height / 2;
+      // 残留（审阅第六节问题 3）：正交相机居中到房间包围盒中心（回落场景中心）。
+      const roomBounds = getRoomBounds(sceneData);
+      const cx = roomBounds ? roomBounds.cx : sceneData.width / 2;
+      const cy = roomBounds ? roomBounds.cy : sceneData.height / 2;
       t.flyAnim = null;
       t.activeCam = t.orthoCam;
       t.orthoCam.position.set(cx, 60, cy);
@@ -1085,10 +1397,10 @@ const SceneViewport = React.memo(function SceneViewport({
           <strong>{sceneData?.name || '加载中...'}</strong>
           <div style={{ color: '#5a6d85', marginTop: 2 }}>
             {observing
-              ? `观察终端 (${selectedTerminal}) · 全身取景与路线前瞻 · 滚轮微调距离`
+              ? `第三人称跟随 (${selectedTerminal}) · 全身取景与路线前瞻 · 滚轮微调距离`
               : viewMode === '2D'
               ? '2D 地图调度视图 · 点击地图添加航点 · 滚轮缩放/右键平移'
-              : '3D 自由视角 · 左键旋转 / 右键贴地平移 / 点击选点'}
+              : '3D 全景 · 左键旋转 / 右键贴地平移 / 点击选点'}
           </div>
         </div>
 
@@ -1193,6 +1505,71 @@ const SceneViewport = React.memo(function SceneViewport({
           </div>
         )}
       </div>
+
+      {/* OBSERVE 模式：跟随终端的状态固定在画面右上角，不再用 3D 浮标压在视线中央 */}
+      {observing && observeTag && (
+        <div className="hud-observe-tag" role="status">
+          <strong>{observeTag.id}</strong>
+          <span style={{ color: '#93c5fd' }}>{observeTag.state}</span>
+          <span
+            style={{
+              // P2-5：电量数字绿统一成 #16a34a（不用亮绿 #4ade80）。
+              color: observeTag.battery < 25 ? '#f87171' : '#16a34a',
+              fontWeight: 700,
+            }}
+          >
+            {observeTag.battery}%
+          </span>
+        </div>
+      )}
+
+      {/* P2-1：2D 俯视房间名标签（DOM 覆盖层，12px 灰色字，半透明浅色背景；
+          位置由渲染循环按正交相机投影定位，不拦截地图点击） */}
+      <div className="room-labels" aria-hidden="true">
+        {roomLabelList.map((room) => (
+          <div
+            key={room.key}
+            ref={(el) => {
+              if (el) roomLabelElsRef.current[room.key] = el;
+              else delete roomLabelElsRef.current[room.key];
+            }}
+            className={`room-label${room.narrow ? ' narrow' : ''}`}
+            style={{ display: 'none' }}
+          >
+            {room.label}
+          </div>
+        ))}
+      </div>
+
+      {/* 残留（审阅第六节问题 2）：2D 俯视航点标记（DOM 空心圆 + 数字，12px；
+          位置由渲染循环按正交相机投影定位，不拦截地图点击） */}
+      <div className="waypoint-markers" aria-hidden="true">
+        {waypointMarkerList.map((wp) => (
+          <div
+            key={wp.key}
+            ref={(el) => {
+              if (el) waypointMarkerElsRef.current[wp.key] = el;
+              else delete waypointMarkerElsRef.current[wp.key];
+            }}
+            className={`waypoint-marker${wp.dogOnly ? ' dog-only' : ''}`}
+            style={{ display: 'none' }}
+          >
+            {wp.label}
+          </div>
+        ))}
+      </div>
+
+      {/* A5 链路 HUD：ugv_01 / ugv_02 头顶一行小字，只在 OBSERVE 跟随 / 3D 聚焦下显示 */}
+      {['ugv_01', 'ugv_02'].map((id) => (
+        <div
+          key={id}
+          ref={(el) => {
+            linkHudElsRef.current[id] = el;
+          }}
+          className="hud-link-tag"
+          style={{ display: 'none' }}
+        />
+      ))}
 
       <div className="hud-legend">
         <span className="legend-item">

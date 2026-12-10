@@ -1,3 +1,25 @@
+"""platform/v2 官方契约离线测试：上位平台握手、导航、并发与取消。
+
+只在双平台联调环境跑——本文件不是自包含的单元测试，它校验本仓库发出的
+platform/v2 报文是否符合上位平台的官方契约，需要仓库外的两个合同文件：
+
+    <仓库父目录>/platform-v2-api/contracts/endpoint-v2.schema.json
+    <仓库父目录>/platform-v2-api/contracts/endpoint-v2.examples.json
+
+合同文件归上位平台（同门）所有，不在本仓库里，也绝不能伪造：不要凭空编一个
+假 schema 让测试通过——假合同通过比缺合同更糟，会把联调时才暴露的协议
+不一致藏起来。联调时把上位平台的 platform-v2-api 仓库放到本仓库的父目录
+（与 virtual-terminal-sim-v1 同级），测试即可运行。
+
+jsonschema 的作用：用官方 schema 校验每一条发出 / 收到的报文
+（register / measurement / command / authorization / result / ack），
+是“报文合不合契约”的唯一依据。没有它，测试只能比字段名，比不出类型、
+必填项和取值范围。安装：``pip install jsonschema``（本机 .venv 已装 4.26.0）。
+
+如果合同文件缺失，本文件在导入时不崩溃：``__main__`` 直接打印缺失清单并
+以 SKIP 退出；测试函数被调用时会报出同样的缺失清单。
+"""
+
 from __future__ import annotations
 
 import json
@@ -24,12 +46,33 @@ from backend.engine.terminal import VirtualTerminal
 from backend.models import CommandRequest, TaskState, TerminalType
 
 CONTRACTS_DIR = ROOT.parent / "platform-v2-api" / "contracts"
-SCHEMA = json.loads((CONTRACTS_DIR / "endpoint-v2.schema.json").read_text(encoding="utf-8"))
-EXAMPLES = json.loads((CONTRACTS_DIR / "endpoint-v2.examples.json").read_text(encoding="utf-8"))
-VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
+SCHEMA_PATH = CONTRACTS_DIR / "endpoint-v2.schema.json"
+EXAMPLES_PATH = CONTRACTS_DIR / "endpoint-v2.examples.json"
+# 缺失的合同文件清单（只在联调环境才有，见模块 docstring；不要伪造）。
+MISSING_CONTRACT_FILES = [p for p in (SCHEMA_PATH, EXAMPLES_PATH) if not p.exists()]
+if MISSING_CONTRACT_FILES:
+    SCHEMA = EXAMPLES = None
+    VALIDATOR = None
+else:
+    SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    EXAMPLES = json.loads(EXAMPLES_PATH.read_text(encoding="utf-8"))
+    VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
+
+
+def contract_skip_message() -> str:
+    lines = [
+        "SKIP: test_platform_v2 只在双平台联调环境跑。",
+        "原因：缺少上位平台的合同文件（仓库外，归上位平台所有，不可伪造）：",
+        *(f"  - 缺失：{path}" for path in MISSING_CONTRACT_FILES),
+        "做法：联调时把上位平台的 platform-v2-api 仓库放到本仓库的父目录",
+        f"      （即 {ROOT.parent / 'platform-v2-api'}），再跑本测试。",
+    ]
+    return "\n".join(lines)
 
 
 def assert_schema_valid(payload: Dict[str, Any]) -> None:
+    if VALIDATOR is None:
+        raise RuntimeError(contract_skip_message())
     VALIDATOR.validate(payload)
 
 
@@ -413,6 +456,9 @@ def test_interrupted_navigation_summaries() -> None:
 
 
 if __name__ == "__main__":
+    if MISSING_CONTRACT_FILES:
+        print(contract_skip_message())
+        raise SystemExit(0)
     tests = [
         test_official_ack_sha256_vectors,
         test_register_heartbeat_measurement_schema,

@@ -124,10 +124,20 @@ class RunHistory:
                     metrics = self.db.execute("""
                         SELECT COUNT(*) AS sample_count, AVG(los = 'LoS') AS los_ratio,
                                AVG(aligned) AS aligned_ratio,
+                               AVG(rate_mbps) AS avg_rate_mbps,
+                               AVG(shannon_uncapped_mbps) AS avg_shannon_uncapped_mbps,
+                               AVG(path_loss_db) AS avg_path_loss_db,
+                               AVG(snr_db) AS avg_snr_db,
+                               AVG(blocked_walls) AS avg_blocked_walls,
                                (TOTAL(error_a) + TOTAL(error_b)) /
                                    NULLIF(COUNT(error_a) + COUNT(error_b), 0) AS mean_alignment_error_deg
                         FROM (SELECT json_extract(payload, '$.los_status') AS los,
                                      json_extract(payload, '$.is_aligned') AS aligned,
+                                     json_extract(payload, '$.rate_mbps') AS rate_mbps,
+                                     json_extract(payload, '$.shannon_uncapped_mbps') AS shannon_uncapped_mbps,
+                                     json_extract(payload, '$.path_loss_db') AS path_loss_db,
+                                     json_extract(payload, '$.snr_db') AS snr_db,
+                                     json_extract(payload, '$.blocked_walls') AS blocked_walls,
                                      json_extract(payload, '$.angle_error_deg.ugv_01') AS error_a,
                                      json_extract(payload, '$.angle_error_deg.ugv_02') AS error_b
                               FROM samples WHERE run_id=?)
@@ -137,6 +147,16 @@ class RunHistory:
                     parts = [message, f"耗时 {duration:.1f}s", f"采样 {data['sample_count']} 条"]
                     if data["los_ratio"] is not None:
                         parts.append(f"视距占比 {data['los_ratio']:.0%}")
+                    if data["avg_path_loss_db"] is not None:
+                        parts.append(f"平均路损 {data['avg_path_loss_db']:.1f} dB")
+                    if data["avg_snr_db"] is not None:
+                        parts.append(f"平均 SNR {data['avg_snr_db']:.1f} dB")
+                    if data["avg_rate_mbps"] is not None:
+                        parts.append(f"平均速率 {data['avg_rate_mbps']:.0f} Mbps（理论上限）")
+                    if data.get("avg_shannon_uncapped_mbps") is not None:
+                        parts.append(f"香农理论值（未封顶）{data['avg_shannon_uncapped_mbps']:.0f} Mbps")
+                    if data["avg_blocked_walls"] is not None:
+                        parts.append(f"平均穿墙数 {data['avg_blocked_walls']:.1f} 堵")
                     if data["mean_alignment_error_deg"] is not None:
                         parts.append(f"平均对齐误差 {data['mean_alignment_error_deg']:.2f}°")
                     message = " · ".join(part for part in parts if part)
@@ -309,13 +329,14 @@ def samples_csv(samples, *, header=True):
     ids = ("ugv_01", "ugv_02")
     axes = ("x", "y", "z", "roll", "pitch", "yaw")
     actuator = ("lift_height", "gimbal_yaw", "gimbal_pitch", "speed_mps")
-    common = ("timestamp", "elapsed_sim_s", "point_index", "distance_3d_m", "is_aligned", "los_status")
+    common = ("timestamp", "elapsed_sim_s", "point_index", "distance_3d_m", "is_aligned", "los_status",
+              "blocked_walls", "path_loss_db", "snr_db", "rate_mbps", "shannon_uncapped_mbps")
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     if header:
         writer.writerow([*common, *(f"{tid}_{key}" for tid in ids for key in (*axes, *actuator, "angle_error_deg"))])
     for sample in samples:
-        writer.writerow([*(sample[key] for key in common),
+        writer.writerow([*(sample.get(key) for key in common),
                          *(value for tid in ids for value in (
                              *(sample[tid]["pose"][axis] for axis in axes),
                              *(sample[tid][key] for key in actuator), sample["angle_error_deg"][tid]))])

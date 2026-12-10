@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { api } from '../api/client';
 import { TERMINALS } from '../terminals';
 import { CollectionPanel, RUN_STATES } from './CollectionPanel';
 
@@ -13,8 +14,21 @@ const STATE_LABELS = {
   ERROR: '异常告警',
 };
 
+// 终端小卡片上的状态短标签（两行卡片第一行用，卡片窄，短字才放得下）。
+const STATE_SHORT = {
+  IDLE: '待命',
+  MOVING: '移动',
+  DWELLING: '停泊',
+  PAUSED: '暂停',
+  RETURNING: '返航',
+  CHARGING: '充电',
+  COMPLETED: '完成',
+  ERROR: '异常',
+};
+
 const PANEL_TABS = [
-  ['collect', '双车采集'],
+  // P2-8：标签页改名，“采集”是内部说法，改成“双车通信”（另外两个保持不动）。
+  ['collect', '双车通信'],
   ['demo', '演示与任务'],
   ['manual', '手动与测试'],
 ];
@@ -65,6 +79,9 @@ export default function ControlPanel({
   onToggleAlignment,
   collection,
   dualAlignDemo,
+  linkCompare,
+  onLinkCompare,
+  speedMultiplier = 1,
   onDualAlignDemo,
   onCollectionUpdate,
   onCollectionResync,
@@ -96,7 +113,8 @@ export default function ControlPanel({
   const pairAuto = Boolean(alignment);
   const collecting = collection && !['COMPLETED', 'CANCELLED', 'FAILED'].includes(collection.phase);
   const demoActive = ['DEPLOYING', 'MOVING', 'HOLDING'].includes(dualAlignDemo?.phase);
-  const pairReserved = collecting || demoActive;
+  const compareActive = ['PREPARING', 'LOW_RUN', 'HIGH_RUN'].includes(linkCompare?.phase);
+  const pairReserved = collecting || demoActive || compareActive;
   const gimbalTerminal = selectedTerminal;
   const gimbalTelemetry = telemetry?.[gimbalTerminal]?.extra;
   const taskOptions = isUgv ? UGV_TASKS : DOG_TASKS;
@@ -419,16 +437,25 @@ export default function ControlPanel({
               const terminal = telemetry?.[id];
               const state = terminal?.task_state;
               const stateLabel = STATE_LABELS[state] || state || '等待遥测';
-              const battery = terminal ? `${Math.round(terminal.battery_pct)}%` : '—';
+              const batteryPct = terminal ? Math.round(terminal.battery_pct) : null;
+              const battery = batteryPct == null ? '—' : `${batteryPct}%`;
               return (
                 <button key={id} type="button" className="terminal-card"
                   aria-pressed={selectedTerminal === id}
                   aria-label={`${id} ${stateLabel} ${battery}`}
                   title={stateLabel} style={{ '--terminal-color': color }}
                   onClick={() => { onSelectTerminal(id); onFocusTerminal?.(id); }}>
-                  <span className="terminal-dot" data-state={state} />
-                  <strong>{id}</strong>
-                  <span>{battery}</span>
+                  <span className="terminal-card-row">
+                    <span className="terminal-dot" data-state={state} />
+                    <strong>{id}</strong>
+                    <span className={`state-pill ${state || ''}`}>{STATE_SHORT[state] || '—'}</span>
+                  </span>
+                  <span className="terminal-card-row">
+                    <span className="terminal-battery">{battery}</span>
+                    <span className="terminal-battery-bar" aria-hidden="true">
+                      <span style={{ width: `${batteryPct ?? 0}%` }} />
+                    </span>
+                  </span>
                 </button>
               );
             })}
@@ -475,6 +502,10 @@ export default function ControlPanel({
                 <div className="kv-grid">
                   <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
                   <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
+                  <div className="kv-item"><span className="kv-label">路损</span><span className="kv-val">{alignment.path_loss_db == null ? '—' : `${alignment.path_loss_db.toFixed(1)} dB`}</span></div>
+                  <div className="kv-item"><span className="kv-label">SNR</span><span className="kv-val">{alignment.snr_db == null ? '—' : `${alignment.snr_db.toFixed(1)} dB`}</span></div>
+                  <div className="kv-item"><span className="kv-label">穿墙数</span><span className="kv-val">{alignment.blocked_walls == null ? '—' : `${alignment.blocked_walls} 堵`}</span></div>
+                  <div className="kv-item"><span className="kv-label">链路等级</span><span className={`state-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : alignment.link_grade === '差' ? 'poor' : 'na'}`}>{alignment.link_grade || '—'}</span></div>
                   {['ugv_01','ugv_02'].map((id) => (
                     <div className="kv-item" key={id}>
                       <span className="kv-label">{id} 角误差</span>
@@ -482,6 +513,72 @@ export default function ControlPanel({
                     </div>
                   ))}
                 </div>
+              )}
+              {alignment && (
+                <small className="muted">可达速率 {alignment.rate_mbps == null ? '—' : `${alignment.rate_mbps.toFixed(0)} Mbps`}（理论上限）· 速率已封顶，看 SNR{alignment.shannon_uncapped_mbps == null ? '' : ` · 香农理论值（未封顶）${alignment.shannon_uncapped_mbps.toFixed(0)} Mbps`}</small>
+              )}
+              {alignment && (
+                <small className="muted">图例：绿波束 = 已对齐 LoS · 红虚线 = 被挡住 NLoS · 等级色块按 SNR：优绿 / 中黄 / 差红</small>
+              )}
+              {alignment && (
+                <div className="align-duration" role="status">
+                  {alignment.is_aligned && alignment.last_align_duration_s != null
+                    ? `本次对准耗时 ${alignment.last_align_duration_s.toFixed(1)} s（${alignment.last_align_includes_mast ? '含升杆' : '纯转云台'}）${speedMultiplier !== 1 ? '（仿真秒）' : ''}`
+                    : '对准中…'}
+                </div>
+              )}
+              {alignment && (
+                <small className="muted">参数为假设值（见 link_config.json）；等级按 SNR：优 ≥60、中 40–60、差 &lt;40 dB；耗时为仿真时间，1× = 墙上时间。</small>
+              )}
+            </section>
+            <section className="step-block" aria-label="链路对比演示">
+              <div className="step-head"><span>链路对比演示</span></div>
+              <small className="muted">同一对点位，杆高 0.8 m vs 2.2 m 各跑一次定点采集（corridor_lab，遮挡：走廊南侧临时箱，顶高 1.05 m）。</small>
+              <button className="btn-primary action-button" type="button"
+                disabled={compareActive ? false : pairReserved || !sceneData || sceneData.scene_id !== 'corridor_lab'}
+                title={sceneData?.scene_id !== 'corridor_lab' ? '链路对比演示只在 corridor_lab 场景跑' : undefined}
+                onClick={onLinkCompare}>
+                <strong>{compareActive ? '取消对比演示' : '开始链路对比演示'}</strong>
+                <small>{compareActive ? '正在跑两段定点采集' : '低杆 NLoS → 升杆 → 高杆 LoS'}</small>
+              </button>
+              {linkCompare && linkCompare.phase !== 'DONE' && linkCompare.message && (
+                <small role="status">{linkCompare.message}{compareActive ? ` · 已用 ${linkCompare.elapsed_s} s` : ''}</small>
+              )}
+              {linkCompare?.summary && (
+                <div className="compare-summary">
+                  <div className="kv-grid">
+                    <div className="kv-item"><span className="kv-label">低杆 0.8 m · LoS 占比</span><span className="kv-val">{linkCompare.summary.low.los_ratio == null ? '—' : `${Math.round(linkCompare.summary.low.los_ratio * 100)}%`}</span></div>
+                    <div className="kv-item"><span className="kv-label">高杆 2.2 m · LoS 占比</span><span className="kv-val">{linkCompare.summary.high.los_ratio == null ? '—' : `${Math.round(linkCompare.summary.high.los_ratio * 100)}%`}</span></div>
+                    <div className="kv-item"><span className="kv-label">低杆 · 平均路损</span><span className="kv-val">{linkCompare.summary.low.avg_path_loss_db == null ? '—' : `${linkCompare.summary.low.avg_path_loss_db.toFixed(1)} dB`}</span></div>
+                    <div className="kv-item"><span className="kv-label">高杆 · 平均路损</span><span className="kv-val">{linkCompare.summary.high.avg_path_loss_db == null ? '—' : `${linkCompare.summary.high.avg_path_loss_db.toFixed(1)} dB`}</span></div>
+                    <div className="kv-item"><span className="kv-label">低杆 · 平均 SNR</span><span className="kv-val">{linkCompare.summary.low.avg_snr_db == null ? '—' : `${linkCompare.summary.low.avg_snr_db.toFixed(1)} dB`}</span></div>
+                    <div className="kv-item"><span className="kv-label">高杆 · 平均 SNR</span><span className="kv-val">{linkCompare.summary.high.avg_snr_db == null ? '—' : `${linkCompare.summary.high.avg_snr_db.toFixed(1)} dB`}</span></div>
+                    <div className="kv-item"><span className="kv-label">低杆 · 平均速率</span><span className="kv-val">{linkCompare.summary.low.avg_rate_mbps == null ? '—' : `${linkCompare.summary.low.avg_rate_mbps.toFixed(0)} Mbps`}</span></div>
+                    <div className="kv-item"><span className="kv-label">高杆 · 平均速率</span><span className="kv-val">{linkCompare.summary.high.avg_rate_mbps == null ? '—' : `${linkCompare.summary.high.avg_rate_mbps.toFixed(0)} Mbps`}</span></div>
+                    <div className="kv-item"><span className="kv-label">低杆 · 平均穿墙数</span><span className="kv-val">{linkCompare.summary.low.avg_blocked_walls == null ? '—' : `${linkCompare.summary.low.avg_blocked_walls.toFixed(1)} 堵`}</span></div>
+                    <div className="kv-item"><span className="kv-label">高杆 · 平均穿墙数</span><span className="kv-val">{linkCompare.summary.high.avg_blocked_walls == null ? '—' : `${linkCompare.summary.high.avg_blocked_walls.toFixed(1)} 堵`}</span></div>
+                  </div>
+                  <div className="align-duration" role="status">
+                    {`Δ路损 ${linkCompare.summary.delta.path_loss_db == null ? '—' : `${linkCompare.summary.delta.path_loss_db.toFixed(1)} dB`} · ΔSNR ${linkCompare.summary.delta.snr_db == null ? '—' : `${linkCompare.summary.delta.snr_db.toFixed(1)} dB`} · Δ速率 ${linkCompare.summary.delta.rate_mbps == null ? '—' : `${linkCompare.summary.delta.rate_mbps.toFixed(0)} Mbps`}${linkCompare.summary.delta.shannon_uncapped_mbps == null ? '' : ` · Δ香农（未封顶）${linkCompare.summary.delta.shannon_uncapped_mbps.toFixed(0)} Mbps`}`}
+                  </div>
+                  <small className="muted">Δ速率 = 0 是预期：两次都撞 100 Mbps 封顶，升杆有效看 Δ路损 / ΔSNR。点位 ugv_01 (20.5, 8.9) / ugv_02 (25.0, 8.9)，各 {linkCompare.summary.low.sample_count} 个样本。</small>
+                  <small className="muted">
+                    <a href={api.exportRun(linkCompare.summary.low.run_id, 'csv')} download>低杆 CSV</a>
+                    {' · '}
+                    <a href={api.exportRun(linkCompare.summary.high.run_id, 'csv')} download>高杆 CSV</a>
+                  </small>
+                </div>
+              )}
+            </section>
+            <section className="step-block" aria-label="一键演示">
+              <div className="step-head"><span>一键演示</span></div>
+              {renderDemoCard({
+                key: 'dual-align', title: '双车动态对准演示', group: 'pair',
+                desc: '高低差部署，移动中实时 3D 波束跟踪',
+                disabled: demoPending || demoActive || !sceneData, onClick: () => runDemoAction(),
+              })}
+              {!demoActive && dualAlignDemo?.scene_id === sceneData?.scene_id && dualAlignDemo?.message && (
+                <small className="muted" role="status">{dualAlignDemo.message}</small>
               )}
             </section>
           </div>
@@ -800,34 +897,48 @@ export default function ControlPanel({
                 </button>
 
                 {showTelemetryDetail && activeT && (
-                  <div className="kv-grid" style={{ marginTop: 6 }}>
-                    <div className="kv-item">
-                      <span className="kv-label">坐标</span>
-                      <span className="kv-val">
-                        {activeT.pose.x.toFixed(1)}, {activeT.pose.y.toFixed(1)}, {activeT.pose.z.toFixed(1)}
-                      </span>
+                  <>
+                    <div className="kv-grid" style={{ marginTop: 6 }}>
+                      <div className="kv-item">
+                        <span className="kv-label">坐标</span>
+                        <span className="kv-val">
+                          {activeT.pose.x.toFixed(1)}, {activeT.pose.y.toFixed(1)}, {activeT.pose.z.toFixed(1)}
+                        </span>
+                      </div>
+                      <div className="kv-item">
+                        <span className="kv-label">速度</span>
+                        <span className="kv-val">{activeT.speed_mps.toFixed(2)} m/s</span>
+                      </div>
+                      <div className="kv-item">
+                        <span className="kv-label">俯仰 / 航向</span>
+                        <span className="kv-val">
+                          {activeT.pose.pitch.toFixed(1)}° / {activeT.pose.yaw.toFixed(0)}°
+                        </span>
+                      </div>
+                      <div className="kv-item">
+                        <span className="kv-label">停泊 / 圈次</span>
+                        <span className="kv-val">
+                          {activeT.dwell_remaining_sec > 0
+                            ? `${activeT.dwell_remaining_sec}s`
+                            : activeT.total_loops > 1
+                            ? `${activeT.current_loop}/${activeT.total_loops}`
+                            : '-'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="kv-item">
-                      <span className="kv-label">速度</span>
-                      <span className="kv-val">{activeT.speed_mps.toFixed(2)} m/s</span>
-                    </div>
-                    <div className="kv-item">
-                      <span className="kv-label">俯仰 / 航向</span>
-                      <span className="kv-val">
-                        {activeT.pose.pitch.toFixed(1)}° / {activeT.pose.yaw.toFixed(0)}°
-                      </span>
-                    </div>
-                    <div className="kv-item">
-                      <span className="kv-label">停泊 / 圈次</span>
-                      <span className="kv-val">
-                        {activeT.dwell_remaining_sec > 0
-                          ? `${activeT.dwell_remaining_sec}s`
-                          : activeT.total_loops > 1
-                          ? `${activeT.current_loop}/${activeT.total_loops}`
-                          : '-'}
-                      </span>
-                    </div>
-                  </div>
+                    {/* P2-7：返航充电收进选中终端的详情卡片（和坐标 / 速度 / 俯仰 kv-grid 放一起），
+                        平时不显示在面板底部；双车任务进行中（且选中终端是车）时禁用。 */}
+                    <button
+                      className="btn-ok"
+                      type="button"
+                      style={{ width: '100%', marginTop: 8 }}
+                      disabled={!canChargeSelected}
+                      title={!canChargeSelected ? '双车任务进行中，暂不能返航' : undefined}
+                      onClick={() => onSendCommand(selectedTerminal, 'RETURN_CHARGE')}
+                    >
+                      返航充电
+                    </button>
+                  </>
                 )}
               </section>
               <section className="panel-stack">
@@ -874,6 +985,9 @@ export default function ControlPanel({
           )}
         </div>
 
+        {/* P2-7：面板底部不再常挂“返航充电”按钮（已收进手动页详情卡片）；
+            平时无状态行时整条底部栏不渲染，只在有协同 / 演示 / 采集 / 任务命令行时出现。 */}
+        {(coopState?.active || demoActive || collecting || commandTerminal) && (
         <div className="panel-footer-bar">
           {coopState?.active && (
             <div className={`coop-strip ${coopState.link_status === 'WARN' ? 'warn' : ''}`}>
@@ -906,7 +1020,7 @@ export default function ControlPanel({
 
           {collecting && (
             <div className="panel-action-row">
-              <span>双车采集 · {RUN_STATES[collection.phase]}</span>
+              <span>双车通信 · {RUN_STATES[collection.phase]}</span>
               <button type="submit" name="cancel" form="collection-controls">取消采集</button>
             </div>
           )}
@@ -920,20 +1034,16 @@ export default function ControlPanel({
             </div>
           )}
 
-          {(commandTerminal || canChargeSelected) && (
-            <div className={commandTerminal ? 'btn-grid' : 'panel-action-row idle-actions'}>
-              {commandTerminal && <>
-                <button onClick={() => onSendCommand(commandTerminal, commandState === 'PAUSED' ? 'RESUME' : 'PAUSE')}>
-                  {commandState === 'PAUSED' ? '继续' : '暂停'}
-                </button>
-                <button onClick={() => onSendCommand(commandTerminal, 'CANCEL')}>取消任务</button>
-              </>}
-              <button className="btn-ok" onClick={() => onSendCommand(commandTerminal || selectedTerminal, 'RETURN_CHARGE')}>
-                返航充电
+          {commandTerminal && (
+            <div className="btn-grid-2">
+              <button onClick={() => onSendCommand(commandTerminal, commandState === 'PAUSED' ? 'RESUME' : 'PAUSE')}>
+                {commandState === 'PAUSED' ? '继续' : '暂停'}
               </button>
+              <button onClick={() => onSendCommand(commandTerminal, 'CANCEL')}>取消任务</button>
             </div>
           )}
         </div>
+        )}
       </aside>
     </div>
   );

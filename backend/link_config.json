@@ -1,0 +1,20 @@
+{
+  "_note": "链路模型参数。全部为假设值（通信专家方案 2.2/3 节），不是实测数据；待课题组确认 / 真机实测后替换。不要把香农速率当成实测吞吐：速率一律是理论上限，并以 100 Mbps 封顶。链路等级改由 SNR 定（2026-12-10，速率恒 100 Mbps 分析推荐第一步）：优 SNR≥60 dB、中 40–60 dB、差 <40 dB；grade_rate_good_mbps / grade_rate_fair_mbps 是旧的速率等级阈值，保留作兼容，等级判定不再用它们。NLoS 附加按穿墙数计：首堵 15 dB，每多一堵 +8 dB，附加总值上限 30 dB（1 堵 15、2 堵 23、3 堵及以上 30）。nlos_extra_loss_db 是首堵值的旧键名，保留作兼容，含义与 nlos_first_wall_db 相同。适用范围（残留2）：等级翻转以演示冻结点位为准（两车距 4.46 m，NLoS 时 SNR 56.29 dB→中）；距离过近时（如 2.46 m 挡 1 堵后 SNR 61.46 dB）15 dB 不够降档，仍为优，这是阈值特性，不是 bug，不要为凑演示改阈值。",
+  "align_loss_cap_db": 20,
+  "bandwidth_mhz": 20,
+  "beamwidth_3db_deg": 20,
+  "frequency_ghz": 5.8,
+  "grade_rate_fair_mbps": 10,
+  "grade_rate_good_mbps": 50,
+  "nlos_extra_loss_db": 15,
+  "nlos_first_wall_db": 15,
+  "nlos_max_extra_db": 30,
+  "nlos_per_extra_wall_db": 8,
+  "noise_figure_db": 5,
+  "rate_cap_mbps": 100,
+  "rx_gain_dbi": 8,
+  "tx_gain_dbi": 8,
+  "tx_power_dbm": 20,
+  "grade_snr_good_db": 60,
+  "grade_snr_fair_db": 40
+}

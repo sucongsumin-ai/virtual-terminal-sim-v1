@@ -504,9 +504,10 @@ def check_dual_align_demo_conflicts_and_cancel():
             assert busy["state"] == "FAILED" and "动态对准演示" in busy["error"]
             assert engine.dual_align_demo.active and base.task_id is None
 
-            for _ in range(80):
+            for _ in range(140):
                 engine.step(0.05)
             lead = engine.terminals["ugv_01"]
+            # 杆速 0.2 m/s 时部署高杆 0.8→1.8 m 需 5 s，7 s 才够进 MOVING。
             assert lead.speed_mps > 0 and engine.dual_align_demo.phase == "MOVING"
             assert_http_conflict(lambda: main.cancel_dual_align_demo(main.CancelDualAlignDemoRequest(
                 demo_id="stale")), "已结束或已切换")
@@ -522,6 +523,52 @@ def check_dual_align_demo_conflicts_and_cancel():
             engine.switch_scene("hybrid_building")
             assert engine.get_snapshot()["dual_align_demo"]["phase"] == "CANCELLED"
             assert engine.alignment_mode == "off" and all(t.speed_mps == 0 for t in engine.terminals.values())
+    finally:
+        engine.history.close()
+
+
+def check_link_compare():
+    """链路对比演示（第二阶段 P2-2）：同一对点位，低杆 NLoS → 高杆 LoS。"""
+    from backend.engine.link_compare import HIGH_MAST_M, LOW_MAST_M
+    engine = SimulationEngine()
+    engine.history = RunHistory(":memory:")
+    try:
+        engine.switch_scene("corridor_lab")
+        snap = engine.start_link_compare()
+        assert snap["phase"] in ("PREPARING", "LOW_RUN"), snap
+        for _ in range(4000):
+            engine.step(0.05)
+            if engine.link_compare.phase == "DONE":
+                break
+        compare = engine.link_compare
+        assert compare.phase == "DONE", compare.snapshot()
+        summary = compare.summary
+        low, high, delta = summary["low"], summary["high"], summary["delta"]
+        # 低杆全程 NLoS、高杆全程 LoS；两次各 25 个样本（5 s × 5 Hz）。
+        assert low["los_ratio"] == 0.0, low
+        assert high["los_ratio"] == 1.0, high
+        assert low["sample_count"] == 25 and high["sample_count"] == 25, (low, high)
+        assert low["avg_blocked_walls"] == 1.0, low
+        assert high["avg_blocked_walls"] == 0.0, high
+        # Δ路损 ≈ -15 dB、ΔSNR ≈ +15 dB（±1 dB，含距离 / 对准微差）。
+        assert abs(delta["path_loss_db"] + 15.0) <= 1.0, delta
+        assert abs(delta["snr_db"] - 15.0) <= 1.0, delta
+        # Δ速率 = 0 是预期：两次都撞 100 Mbps 封顶，不是失败。
+        assert delta["rate_mbps"] == 0.0, delta
+        assert low["avg_rate_mbps"] == high["avg_rate_mbps"] == 100.0, (low, high)
+        # 两次 run 除杆高外点位、阈值、场景完全相同；汇总含平均路损 / SNR / 穿墙数。
+        for run in (low, high):
+            detail = engine.history.detail(run["run_id"])
+            assert detail["status"] == "COMPLETED"
+            assert "平均穿墙数" in detail["summary"]["message"]
+            assert "平均路损" in detail["summary"]["message"]
+            assert "平均 SNR" in detail["summary"]["message"]
+            data, cutoff = engine.history.export_snapshot(run["run_id"])
+            csv_text = "".join(engine.history.export_chunks(data, cutoff, "csv"))
+            lines = csv_text.strip().splitlines()
+            assert "blocked_walls" in lines[0], lines[0]
+            assert len(lines) == 26, len(lines)  # 表头 + 25 条样本
+        assert summary["low"]["mast_m"] == LOW_MAST_M and summary["high"]["mast_m"] == HIGH_MAST_M
     finally:
         engine.history.close()
 
@@ -542,6 +589,8 @@ if __name__ == "__main__":
     check_dual_align_demo_routes()
     check_dual_align_demo_conflicts_and_cancel()
     print("PASS: dual alignment demo in all scenes, HTTP conflicts, cancellation and scene switch")
+    check_link_compare()
+    print("PASS: link compare demo (0.8 m NLoS vs 2.2 m LoS, delta path loss / SNR ~15 dB, delta rate 0 expected)")
     check_duplicate_task()
     print("PASS: both modes in all scenes, conflict, local and external history, restart, CSV")
     print("PASS: audit regressions P0-1 to P0-3 and P1-1 to P1-5")

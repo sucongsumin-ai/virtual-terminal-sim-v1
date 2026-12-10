@@ -24,6 +24,9 @@ from backend.models import (
 
 EventCallback = Callable[[str, str, Optional[str], str, Dict[str, Any]], None]
 MOVING_LIFT_MAX_M = 0.9
+# 伸缩杆升降速度（仿真参数，按杨博多螺杆伸缩杆目标值 0.1–0.3 m/s 的中值，
+# 厂家回复后再校准；原演示速度作废）。0.8→2.2 m 约 7 秒。
+MAST_SPEED_MPS = 0.2
 
 
 def _normalize_angle(deg: float) -> float:
@@ -609,7 +612,7 @@ class VirtualTerminal:
 
         # Smoothly actuate UGV lift & dual-axis gimbal with realistic max angular rates
         if self.terminal_type == TerminalType.UGV:
-            self.lift_height = _move_towards(self.lift_height, self.target_lift_height, 0.85 * dt)
+            self.lift_height = _move_towards(self.lift_height, self.target_lift_height, MAST_SPEED_MPS * dt)
             yaw, pitch = pair_gimbal_target or (self.target_gimbal_yaw, self.target_gimbal_pitch)
             self.gimbal_yaw = _move_angle_towards(self.gimbal_yaw, yaw, 60.0 * dt)
             self.gimbal_pitch = _move_towards(self.gimbal_pitch, pitch, 45.0 * dt)

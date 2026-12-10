@@ -11,6 +11,7 @@ from threading import RLock
 from typing import Any, Deque, Dict, List, Optional
 
 from backend.engine.antenna_alignment import ALIGN_THRESHOLD_DEG, PAIR_IDS, pair_metrics, pair_targets
+from backend.engine.link_model import link_metrics_for_pair
 from backend.engine.coordinator import CoopCoordinator
 from backend.engine.dual_align_demo import DualAlignDemo
 from backend.engine.dual_collect import DualCollect
@@ -79,6 +80,30 @@ class SimulationEngine:
         self.coordinator = CoopCoordinator(self.terminals, self.emit_event)
         self.alignment_mode = "off"
         self.pair_alignment = None
+        # 仿真时钟（秒，20 Hz 步进累计；倍速下仍按仿真秒计，对准耗时用它）。
+        self.sim_time_s = 0.0
+        # 链路翻转日志用：只记等级 / LoS 翻转那一刻，不每步记。
+        self._last_link_grade = None
+        self._last_link_los = None
+        self._last_link_rate_mbps = None
+        self._last_link_path_loss_db = None
+        self._last_link_snr_db = None
+        # 本次对准会话（第二阶段 P2-3）：t0 = 进入 ugv_pair_auto 的仿真时刻，
+        # t1 = 此后首次“对齐完成”的仿真时刻；含升杆会话里“对齐完成”指云台已对齐
+        # 且杆高已到位（杆高与目标差 < 0.01 m），纯转云台会话只看 is_aligned；
+        # 耗时 = t1 - t0（仿真秒）。定义经通信专家 2026-12-10 确认，见
+        # 《通信第二阶段-验收》第 6 节第 ① 条。
+        # 会话关闭后保留上一次数字，不清零；失败 / 中断不写新耗时。
+        self._align_session_t0 = None
+        self._align_session_mast = False
+        self._align_session_recorded = False
+        self._align_session_saw_unaligned = False
+        self._align_start_lift = {}
+        self._align_start_target_lift = {}
+        self._last_align_duration_s = None
+        self._last_align_includes_mast = None
+        # 链路对比演示（第二阶段 P2-2）：两段 DualCollect 定点采集的编排器。
+        self.link_compare = None
 
         self.current_scene: SceneData = self.scenes.get(self.scenes.default_scene_id())
         self.switch_scene(self.current_scene.scene_id, initial=True)
@@ -170,6 +195,8 @@ class SimulationEngine:
             self.collection.finish("CANCELLED", reason)
         if self.dual_align_demo and self.dual_align_demo.active:
             self.dual_align_demo.finish("CANCELLED", reason)
+        if self.link_compare and self.link_compare.active:
+            self.link_compare.finish("CANCELLED", reason)
         if self.history:
             for (tid, task_id), run_id in self.local_runs.items():
                 self.finish_local_run(run_id, self.terminals[tid], task_id, "CANCELLED", reason)
@@ -228,12 +255,41 @@ class SimulationEngine:
             raise KeyError(f"Unknown terminal_id: {terminal_id}")
         return self.terminals[terminal_id]
 
-    def require_collection_free(self, terminal_id):
+    def require_collection_free(self, terminal_id, *, allow_link_compare=False):
         if terminal_id in PAIR_IDS:
             if self.collection and self.collection.active:
                 raise CollectionBusy("节点忙：双车数据采集正在运行")
             if self.dual_align_demo and self.dual_align_demo.active:
                 raise CollectionBusy("节点忙：双车动态对准演示正在运行")
+            if not allow_link_compare and self.link_compare and self.link_compare.active:
+                raise CollectionBusy("节点忙：链路对比演示正在运行")
+
+    @synchronized
+    def start_link_compare(self):
+        """启动链路对比演示（第二阶段 P2-2）：同一对点位，杆高 0.8 m 与 2.2 m 各跑一次定点采集。"""
+        from backend.engine.link_compare import LinkCompare
+
+        if self.current_scene.scene_id != LinkCompare.SCENE_ID:
+            raise CollectionBusy(f"链路对比演示只在 {LinkCompare.SCENE_ID} 场景跑，请先切换场景")
+        self.require_collection_free("ugv_01")
+        if any(tid in self.external_terms for tid in PAIR_IDS):
+            raise CollectionBusy("无人车正在执行上位平台导航")
+        if self.coordinator.state.active:
+            raise CollectionBusy("请先结束车狗协同任务")
+        if any(self.terminals[tid].state != TaskState.IDLE or self.terminals[tid].task_id for tid in PAIR_IDS):
+            raise CollectionBusy("链路对比演示要求两车待命")
+        self.link_compare = LinkCompare(self)
+        self.link_compare.start()
+        return self.link_compare.snapshot()
+
+    @synchronized
+    def cancel_link_compare(self, *, internal=False):
+        compare = self.link_compare
+        if not internal and (not compare or not compare.active):
+            raise CollectionBusy("对比演示已结束或未启动，请刷新状态")
+        if compare and compare.active:
+            compare.finish("CANCELLED", "用户取消链路对比演示")
+        return compare.snapshot() if compare else None
 
     @synchronized
     def start_dual_align_demo(self, scene_id):
@@ -260,10 +316,10 @@ class SimulationEngine:
         return demo.snapshot() if demo else None
 
     @synchronized
-    def start_collection(self, request):
+    def start_collection(self, request, *, internal=False):
         if request.scene_id != self.current_scene.scene_id:
             raise CollectionBusy("场景已切换，请重新选择采集点位")
-        self.require_collection_free("ugv_01")
+        self.require_collection_free("ugv_01", allow_link_compare=internal)
         if (self.coordinator.state.active
                 or any(tid in self.external_terms or self.terminals[tid].state != TaskState.IDLE
                        or self.terminals[tid].task_id for tid in PAIR_IDS)):
@@ -482,22 +538,112 @@ class SimulationEngine:
             raise ValueError("请先结束车狗协同任务，再开启双车天线对齐")
         self.alignment_mode = mode
         if mode == "ugv_pair_auto":
+            # 新对准会话：t0 = 此刻仿真时间；记下两车当前杆高，之后任一杆高或
+            # 目标杆高变化 > 0.05 m 即判定为“含升杆”会话。
+            self._align_session_t0 = self.sim_time_s
+            self._align_session_mast = False
+            self._align_session_recorded = False
+            self._align_session_saw_unaligned = False
+            self._align_start_lift = {tid: self.terminals[tid].lift_height for tid in PAIR_IDS}
+            self._align_start_target_lift = {tid: self.terminals[tid].target_lift_height for tid in PAIR_IDS}
             self.update_pair_alignment()
         else:
             self.pair_alignment = None
+            self._align_session_t0 = None
+            self._last_link_grade = self._last_link_los = self._last_link_rate_mbps = None
+            self._last_link_path_loss_db = self._last_link_snr_db = None
+
+    def _track_align_session(self) -> None:
+        """对准会话跟踪：首次对齐完成时记耗时；会话内杆高变化记含升杆。
+
+        t1 = 此后首次“对齐完成”的仿真时刻。含升杆会话里，“对齐完成”指云台已对齐
+        且杆高已到位（与 DualCollect 的 ALIGNING 门槛一致：is_aligned 且杆高与
+        目标差 < 0.01 m）——否则云台 1.5 s 先锁、杆还在升，含升杆档永远量不到
+        专家验收的 7–10 s。纯转云台会话只看 is_aligned。
+        另：进会话时已经对齐、之后什么都没发生，不记新耗时（否则开对准瞬间就
+        记一个 0.0 s，之后再升杆也不会重记）。会话必须“做过对准工作”才算完成：
+        中途有过未对齐（云台在转），或杆动过（升杆中）。
+        """
+        if self._align_session_t0 is None or self.pair_alignment is None:
+            return
+        if not self.pair_alignment["is_aligned"]:
+            self._align_session_saw_unaligned = True
+        for tid in PAIR_IDS:
+            term = self.terminals[tid]
+            if (abs(term.lift_height - self._align_start_lift.get(tid, term.lift_height)) > 0.05
+                    or abs(term.target_lift_height - self._align_start_target_lift.get(tid, term.target_lift_height)) > 0.05):
+                self._align_session_mast = True
+                break
+        if self._align_session_recorded or not self.pair_alignment["is_aligned"]:
+            return
+        if not self._align_session_saw_unaligned and not self._align_session_mast:
+            return  # 进会话时已对齐且之后无动作：不记新耗时，保留上一次
+        if any(abs(self.terminals[tid].lift_height - self.terminals[tid].target_lift_height) >= 0.01
+               for tid in PAIR_IDS):
+            return  # 杆还在动（无论是不是本会话引起的）：等杆停稳才算本次对准完成。
+            # 否则云台 0.1 s 先锁、杆还在升，含升杆档量不到 7–10 s。
+            # （关对准时云台会往手动目标回摆，重开对准只剩 0.1 s 重瞄，
+            # 杆却要升 7 s——不等杆停稳，含升杆档永远是错的。）
+        self._last_align_duration_s = round(self.sim_time_s - self._align_session_t0, 2)
+        self._last_align_includes_mast = self._align_session_mast
+        self._align_session_recorded = True
 
     def update_pair_alignment(self) -> None:
         terms = [self.terminals[tid] for tid in PAIR_IDS]
         threshold = (self.collection.request.alignment_threshold_deg
                      if self.collection and self.collection.active else ALIGN_THRESHOLD_DEG)
         self.pair_alignment = pair_metrics(terms, self.current_scene, self.dynamic_obstacles, threshold)
+        # 链路 4 字段随 20 Hz 步进更新（参数见 backend/link_config.json，假设值）。
+        self.pair_alignment.update(link_metrics_for_pair(self.pair_alignment))
+        # 本次对准耗时（第二阶段 P2-3）：对准关闭后保留上一次数字，不清零。
+        self.pair_alignment["last_align_duration_s"] = self._last_align_duration_s
+        self.pair_alignment["last_align_includes_mast"] = self._last_align_includes_mast
         for term in terms:
             error = self.pair_alignment[f"{term.terminal_id}_angle_error_deg"]
             term.align_state = "LOCKED" if error is not None and error < threshold else "ALIGNING"
+        self._track_align_session()
+        # _track_align_session 可能刚写出本次耗时，补进本步快照。
+        self.pair_alignment["last_align_duration_s"] = self._last_align_duration_s
+        self.pair_alignment["last_align_includes_mast"] = self._last_align_includes_mast
+        self._log_link_flip()
+
+    def _log_link_flip(self) -> None:
+        """链路等级 / LoS 翻转时记一条日志事件；平时不记，不刷屏。"""
+        pair = self.pair_alignment
+        if pair is None:
+            return
+        grade, los, rate = pair["link_grade"], pair["los_status"], pair["rate_mbps"]
+        path_loss, snr = pair["path_loss_db"], pair["snr_db"]
+        if self._last_link_grade is None:
+            self._last_link_grade, self._last_link_los = grade, los
+            self._last_link_rate_mbps, self._last_link_path_loss_db, self._last_link_snr_db = rate, path_loss, snr
+            return
+        if grade == self._last_link_grade and los == self._last_link_los:
+            return
+        prev_grade, prev_los, prev_rate = self._last_link_grade, self._last_link_los, self._last_link_rate_mbps
+        prev_pl, prev_snr = self._last_link_path_loss_db, self._last_link_snr_db
+        self._last_link_grade, self._last_link_los = grade, los
+        self._last_link_rate_mbps, self._last_link_path_loss_db, self._last_link_snr_db = rate, path_loss, snr
+        # P2-0：可见文案也要写路损 / SNR 的变化，不要只写“等级 优→优 · 速率 100→100”
+        #（短距离速率恒撞封顶，导师看到会以为“什么都没变”）。
+        # 2026-12-10：等级改由 SNR 定，翻转文案写等级变化（优→中→优），
+        # 速率仍写“理论上限，封顶”，并注明“速率已封顶，看 SNR”。
+        self.emit_event(
+            "STATE_CHANGE", "LINK_GRADE_CHANGED", None,
+            f"链路翻转：{prev_los}→{los} · 等级 {prev_grade}→{grade} · "
+            f"路损 {prev_pl:.0f}→{path_loss:.0f} dB · "
+            f"SNR {prev_snr:.0f}→{snr:.0f} dB · 速率 {prev_rate:.0f}→{rate:.0f} Mbps（理论上限，封顶；速率已封顶，看 SNR）",
+            {"from_los": prev_los, "to_los": los, "from_grade": prev_grade, "to_grade": grade,
+             "from_rate_mbps": prev_rate, "to_rate_mbps": rate,
+             "from_path_loss_db": prev_pl, "to_path_loss_db": path_loss,
+             "from_snr_db": prev_snr, "to_snr_db": snr,
+             "path_loss_db": pair["path_loss_db"], "snr_db": pair["snr_db"]},
+        )
 
     @synchronized
     def step(self, dt_real: float) -> None:
         dt_sim = dt_real * self.speed_multiplier
+        self.sim_time_s += dt_sim
         # Sub-step when speed multiplier is high to keep collision & waypoint accuracy crisp
         sub_steps = max(1, int(math.ceil(dt_sim / 0.05)))
         sub_dt = dt_sim / sub_steps
@@ -513,6 +659,8 @@ class SimulationEngine:
                 self.update_pair_alignment()
             if self.dual_align_demo and self.dual_align_demo.active:
                 self.dual_align_demo.step(sub_dt)
+            if self.link_compare and self.link_compare.active:
+                self.link_compare.step(sub_dt)
             if self.collection and self.collection.active:
                 try:
                     self.collection.step(sub_dt)
@@ -539,4 +687,5 @@ class SimulationEngine:
             "pair_alignment": self.pair_alignment,
             "collection": self.collection.snapshot() if self.collection else None,
             "dual_align_demo": self.dual_align_demo.snapshot() if self.dual_align_demo else None,
+            "link_compare": self.link_compare.snapshot() if self.link_compare else None,
         }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 const TopBar = React.memo(function TopBar({
   scenes,
@@ -11,7 +11,11 @@ const TopBar = React.memo(function TopBar({
   onSpeedChange,
   onReset,
 }) {
+  // 倍速 2×/5× 不和 1× 并排：默认只留 1×，2×/5× 收到“更多倍速”里。
+  // 时延演示必须在 1× 下做，点到 2×/5× 时顶栏出现黄色提示条。
+  const [showMoreSpeed, setShowMoreSpeed] = useState(false);
   return (
+    <>
     <header className="top-bar">
       <div className="brand">
         <span>虚拟多终端仿真系统</span>
@@ -26,7 +30,15 @@ const TopBar = React.memo(function TopBar({
             borderRadius: 99,
           }}
         >
-          {wsConnected ? '● 20Hz 实时连接' : '○ 连接断开'}
+          {wsConnected ? (
+            <>
+              <span>● 20Hz</span>
+              {/* P2-4：窄屏下只留绿点 + “20Hz”，去掉“实时连接”四个字（.conn-detail）。 */}
+              <span className="conn-detail"> 实时连接</span>
+            </>
+          ) : (
+            '○ 连接断开'
+          )}
         </span>
       </div>
 
@@ -36,11 +48,11 @@ const TopBar = React.memo(function TopBar({
           <select
             value={currentSceneId || ''}
             onChange={(e) => onSceneSwitch(e.target.value)}
-            style={{ minWidth: 185 }}
+            className="scene-select"
           >
             {(scenes || []).map((s) => (
               <option key={s.scene_id} value={s.scene_id}>
-                {s.name} ({s.scene_id})
+                {s.name}
               </option>
             ))}
           </select>
@@ -48,20 +60,35 @@ const TopBar = React.memo(function TopBar({
 
         <div className="ctrl-group">
           <span className="ctrl-label">视角</span>
+          {/* P2-6：视角按钮文案统一——前两个是“怎么看”，第三个也是“怎么看”
+              （第三人称跟随），不再是“看谁”。 */}
           <button className={viewMode === '2D' ? 'active' : ''} onClick={() => onViewModeChange('2D')}>
             2D 地图
           </button>
           <button className={viewMode === '3D' ? 'active' : ''} onClick={() => onViewModeChange('3D')}>
-            3D 自由视角
+            3D 全景
           </button>
-          <button aria-pressed={viewMode === 'OBSERVE'} className={viewMode === 'OBSERVE' ? 'active' : ''} onClick={() => onViewModeChange('OBSERVE')}>
-            观察终端
+          <button aria-pressed={viewMode === 'OBSERVE'} className={viewMode === 'OBSERVE' ? 'active' : ''} onClick={() => onViewModeChange('OBSERVE')} title="第三人称 · 跟随选中终端">
+            第三人称跟随
           </button>
         </div>
 
         <div className="ctrl-group">
           <span className="ctrl-label">倍速</span>
-          {[1, 2, 5].map((sp) => (
+          <button
+            className={speedMultiplier === 1 ? 'active' : ''}
+            onClick={() => onSpeedChange(1)}
+          >
+            1×
+          </button>
+          <button
+            aria-expanded={showMoreSpeed}
+            title="更多倍速（时延演示请用 1×）"
+            onClick={() => setShowMoreSpeed((v) => !v)}
+          >
+            更多倍速 {showMoreSpeed ? '▴' : '▾'}
+          </button>
+          {showMoreSpeed && [2, 5].map((sp) => (
             <button
               key={sp}
               className={speedMultiplier === sp ? 'active' : ''}
@@ -72,9 +99,20 @@ const TopBar = React.memo(function TopBar({
           ))}
         </div>
 
-        <button onClick={onReset}>全局复位</button>
+        {/* P2-4：窄屏下“全局复位”只留图标（.reset-btn .reset-text 隐藏）。 */}
+        <button className="reset-btn" title="全局复位" onClick={onReset}>
+          <span aria-hidden="true">↺ </span>
+          <span className="reset-text">全局复位</span>
+        </button>
       </div>
     </header>
+    {speedMultiplier !== 1 && (
+      <div className="speed-warning" role="alert">
+        当前倍速 {speedMultiplier}× ≠ 1×，时延数字不作数——时延演示和测量请切回 1×。
+        <button type="button" onClick={() => onSpeedChange(1)}>切回 1×</button>
+      </div>
+    )}
+    </>
   );
 });
 

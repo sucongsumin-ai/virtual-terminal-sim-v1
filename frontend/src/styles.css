@@ -63,7 +63,7 @@ html, body, #root {
   background: var(--primary);
   color: #fff;
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 99px;
   font-weight: 600;
 }
@@ -75,14 +75,37 @@ html, body, #root {
   flex-wrap: nowrap;
 }
 
+/* 倍速警告条：2×/5× 下顶栏下方出现，提醒时延数字不作数。 */
+.speed-warning {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: #fef3c7;
+  color: #92400e;
+  border-bottom: 1px solid #fcd34d;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 16px;
+  z-index: 20;
+}
+
+.speed-warning button {
+  background: #fff;
+  border-color: #f59e0b;
+  color: #92400e;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
 .ctrl-group {
   display: flex;
   align-items: center;
   gap: 4px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 3px;
+  border-radius: 8px;
+  padding: 4px;
 }
 
 .ctrl-label {
@@ -107,7 +130,7 @@ button {
   background: #fff;
   color: var(--text-main);
   border-radius: 6px;
-  padding: 5px 10px;
+  padding: 6px 10px;
   font-size: 12px;
   font-weight: 600;
   transition: all 0.14s ease;
@@ -227,6 +250,24 @@ button.btn-ok {
   z-index: 10;
 }
 
+/* OBSERVE 模式跟随终端的状态芯片：固定在视口右上角边缘，不挡画面中央 */
+.hud-observe-tag {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  pointer-events: none;
+}
+
 .legend-item {
   display: flex;
   align-items: center;
@@ -236,7 +277,7 @@ button.btn-ok {
 .legend-dot {
   width: 10px;
   height: 10px;
-  border-radius: 3px;
+  border-radius: 6px;
   display: inline-block;
 }
 
@@ -341,8 +382,8 @@ button.btn-ok {
   border: none;
   background: #f1f5f9;
   color: var(--text-muted);
-  padding: 7px 6px;
-  border-radius: 7px;
+  padding: 8px 6px;
+  border-radius: 8px;
   font-size: 12.5px;
   font-weight: 700;
 }
@@ -369,19 +410,19 @@ button.btn-ok {
 
 .panel-footer-bar {
   flex-shrink: 0;
-  padding: 7px 12px;
+  padding: 8px 12px;
   background: #f8fafd;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .demo-card {
   width: 100%;
   text-align: left;
   padding: 10px 11px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: #ffffff;
   display: flex;
@@ -406,7 +447,7 @@ button.btn-ok {
 
 .demo-executor {
   flex-shrink: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #e0f2fe;
   color: #075985;
   padding: 2px 6px;
@@ -424,7 +465,7 @@ button.btn-ok {
 .action-button {
   width: 100%;
   display: grid;
-  gap: 3px;
+  gap: 6px;
   padding: 8px 10px;
 }
 .action-button small { font-weight: 400; opacity: 0.88; }
@@ -438,7 +479,7 @@ button.btn-ok {
 .step-block {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 9px 10px;
 }
 
@@ -449,7 +490,20 @@ button.btn-ok {
   font-size: 12px;
   font-weight: 700;
   color: var(--text-main);
-  margin-bottom: 7px;
+  margin-bottom: 8px;
+}
+
+/* 本次对准耗时（第二阶段 P2-3）：双车对准卡片下方一行，纯转云台 / 含升杆两档。 */
+.align-duration {
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+/* 链路对比演示摘要（第二阶段 P2-2）：两次采集并排 + 差值行。 */
+.compare-summary {
+  margin-top: 8px;
 }
 
 .pick-banner {
@@ -484,10 +538,10 @@ button.btn-ok {
   background: #ecfeff;
   border: 1px solid #67e8f9;
   border-radius: 8px;
-  padding: 7px 9px;
+  padding: 8px 9px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   font-size: 11.5px;
 }
 
@@ -499,7 +553,7 @@ button.btn-ok {
 .fault-card {
   background: #ffffff;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 9px 10px;
   display: flex;
   flex-direction: column;
@@ -525,7 +579,7 @@ button.btn-ok {
 .panel-section {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 10px;
 }
 
@@ -556,18 +610,41 @@ button.btn-ok {
 .terminal-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
+  gap: 6px;
 }
 
+/* 终端小卡片改两行：第一行名字 + 状态 pill，第二行电量 + 3px 电量细条。
+   卡片从约 30px 放到约 47px（P2 间距统一后 gap 3px→6px），状态不再只靠绿点颜色区分。 */
 .terminal-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 3px;
-  padding: 7px 5px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 6px;
   font-size: 11px;
   white-space: nowrap;
+  min-height: 44px;
 }
+
+.terminal-card-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.terminal-card-row strong { font-size: 12px; }
+.terminal-card-row .state-pill { font-size: 10px; padding: 2px 6px; margin-left: auto; }
+.terminal-battery { font-size: 11px; font-weight: 700; color: #16a34a; font-family: Consolas, monospace; }
+.terminal-battery-bar {
+  flex: 1;
+  height: 3px;
+  border-radius: 99px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.terminal-battery-bar span { display: block; height: 100%; background: #16a34a; border-radius: 99px; }
 
 .terminal-card[aria-pressed="true"] {
   border-color: var(--terminal-color);
@@ -586,7 +663,7 @@ button.btn-ok {
 .terminal-dot[data-state="COMPLETED"],
 .terminal-dot[data-state="CHARGING"] { background: #16a34a; }
 .terminal-dot[data-state="MOVING"],
-.terminal-dot[data-state="RETURNING"] { background: #2563eb; }
+.terminal-dot[data-state="RETURNING"] { background: #1d6ce0; }
 .terminal-dot[data-state="DWELLING"] { background: #7c3aed; }
 .terminal-dot[data-state="PAUSED"] { background: #d97706; }
 .terminal-dot[data-state="ERROR"] { background: #dc2626; }
@@ -606,6 +683,31 @@ button.btn-ok {
 .state-pill.PAUSED { background: #fef3c7; color: #b45309; }
 .state-pill.ERROR { background: #fee2e2; color: #b91c1c; }
 
+/* 链路等级色块：优绿 / 中黄 / 差红 */
+.state-pill.grade-good { background: #dcfce7; color: #15803d; }
+.state-pill.grade-mid { background: #fef3c7; color: #b45309; }
+.state-pill.grade-poor { background: #fee2e2; color: #b91c1c; }
+.state-pill.grade-na { background: #e2e8f0; color: #334155; }
+
+/* A5 链路 HUD：终端头顶一行小字（速率 · SNR），只在聚焦/跟随视角下显示。
+   z-index 高于左上信息卡（z-index 10），终端头顶落到卡片后面时字仍能看清；
+   pointer-events none，卡片上的按钮仍可点。 */
+.hud-link-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 11;
+  pointer-events: none;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e0f2fe;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(125, 211, 252, 0.5);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
 .kv-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -617,25 +719,30 @@ button.btn-ok {
   display: flex;
   justify-content: space-between;
   background: #fff;
-  padding: 3px 6px;
-  border-radius: 5px;
+  padding: 4px 6px;
+  border-radius: 6px;
   border: 1px solid #e5edf5;
 }
 
 .kv-label {
   color: var(--text-muted);
+  /* 返工：kv 格子里的标签和数值都不换行，避免“可达速率（理论上限）”
+     断成“理论上100限”这类断裂；标签已改短为“可达速率”，
+     “理论上限”仍在卡片脚注里写明。 */
+  white-space: nowrap;
 }
 
 .kv-val {
   font-weight: 600;
   font-family: Consolas, monospace;
+  white-space: nowrap;
 }
 
 .form-row {
   display: flex;
   gap: 6px;
   align-items: center;
-  margin-bottom: 7px;
+  margin-bottom: 8px;
 }
 
 .form-row label {
@@ -662,7 +769,7 @@ button.btn-ok {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 3px 5px;
+  padding: 4px 6px;
   border-bottom: 1px solid #f1f5f9;
 }
 
@@ -685,7 +792,7 @@ button.btn-ok {
 .template-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .template-btn {
@@ -753,44 +860,177 @@ button.btn-ok {
   overflow-y: auto;
   padding: 6px 14px;
   font-family: Consolas, "Courier New", monospace;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .log-line {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 2px 0;
   border-bottom: 1px solid rgba(148, 163, 184, 0.1);
   align-items: baseline;
+  line-height: 20px;
 }
 
 .log-time { color: #94a3b8; flex-shrink: 0; }
 .log-cat {
   font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
   font-weight: 700;
   flex-shrink: 0;
 }
 .log-cat.API_IN { background: #1d4ed8; color: #dbeafe; }
-.log-cat.STATE_CHANGE { background: #0f766e; color: #ccfbf1; }
+.log-cat.STATE_CHANGE { background: #dbeafe; color: #1d4ed8; }
 .log-cat.ALERT { background: #b91c1c; color: #fee2e2; }
 .log-cat.SCENE { background: #6d28d9; color: #ede9fe; }
 .log-summary { color: #f8fafc; }
-.log-payload { color: #94a3b8; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 日志 JSON 默认隐藏：只留“详情 ▾”按钮，点开才看格式化 JSON（UUID 只留前 8 位）。 */
+.log-payload-toggle {
+  background: transparent;
+  border: 1px solid #475569;
+  color: #94a3b8;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.log-payload-toggle:hover { border-color: #94a3b8; color: #e2e8f0; }
+.log-payload-details {
+  flex-basis: 100%;
+  margin: 2px 0 4px 0;
+  padding: 6px 8px;
+  background: rgba(148, 163, 184, 0.08);
+  border-radius: 6px;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-x: hidden;
+}
 
 .collection-panel form, .collection-points { display: grid; gap: 6px; }
 .collection-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.collection-grid label, .history-filters label { display: grid; gap: 3px; font-size: 12px; }
+.collection-grid label, .history-filters label { display: grid; gap: 6px; font-size: 12px; }
 .collection-grid select, .collection-grid input, .history-filters select { width: 100%; min-width: 0; }
-.collection-panel p { margin: 5px 0 0; }
-.run-history { width: min(950px, 94vw); max-height: 88vh; overflow: auto; padding: 20px; border: 1px solid #cbd5e1; border-radius: 10px; color: #0f172a; }
+.collection-panel p { margin: 6px 0 0; }
+.run-history { width: min(950px, 94vw); max-height: 88vh; overflow: auto; padding: 20px; border: 1px solid #cbd5e1; border-radius: 8px; color: #0f172a; }
 .run-history::backdrop { background: #0f172a66; }
 .run-history h2, .run-history h3, .run-history h4 { margin: 0; }
 .run-history button + button { margin-left: 6px; }
 .history-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
 .history-table { overflow-x: auto; }
 .history-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
-.history-table th, .history-table td { padding: 7px 5px; border-bottom: 1px solid #e2e8f0; }
+.history-table th, .history-table td { padding: 8px 6px; border-bottom: 1px solid #e2e8f0; }
 .history-detail { margin-top: 12px; }
 .history-exports { display: flex; gap: 12px; margin-bottom: 8px; }
+
+/* 场景下拉框宽度（P1：只显示中文名，min 170 / max 220；P2-4：窄屏收窄到 150px）。 */
+.scene-select {
+  min-width: 170px;
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+
+/* P2-1：2D 房间名标签层（DOM 覆盖层，不拦截地图点击）。 */
+.room-labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* P2-1：房间名 12px 灰色字，不加粗；残留修复：加半透明浅色背景
+   （rgba(255,255,255,0.85)，圆角 6px，padding 2px 6px），只加背景、
+   不改位置/字号/颜色——电梯厅标签压在停放终端的深色状态牌上难读清，
+   终端开走后也正常，其余标签不受影响。 */
+.room-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-size: 12px;
+  color: #64748b;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 6px;
+  padding: 2px 6px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 残留2：只有“电梯厅”与 P01 航点撞（中心只差 1 m，约 20 px）。
+   该标签改窄排两行（宽 24 px，“电梯”/“厅”），字形右缘离 P01 圆
+   左缘约 1 px；位置仍是房间中心，不动。航点圆同步 28→26 px。
+   评审后整改 P01：居中时单字行“厅”字形右缘离圆左缘只有约 0.8 px
+   （“刚好让开”，小于 1 px 渲染误差量级），改左对齐——标签盒中心
+   不动（仍在房间中心），只有单字行“厅”贴到盒左缘，字形右缘离圆
+   左缘约 6.8 px，目标 ≥4 px。第一行“电梯”占满整行宽度，不受影响。
+   另：字形级量测发现第一行“梯”右半一直被 P01 圆盖住（见
+   SceneViewport.jsx 里 west_lobby 的 dxPx=-6、dyPx=-14 偏移例外），左对齐
+   修不了它。 */
+.room-label.narrow {
+  white-space: normal;
+  width: 32px;
+  text-align: left;
+  line-height: 1.35;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+/* 残留（审阅第六节问题 2）：2D 航点 DOM 标记层（与房间标签层同类，不拦截地图点击）。 */
+.waypoint-markers {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+}
+
+/* 残留：航点空心圆 + 数字——26px 圆（残留2：28→26 px，让 P01 圆左缘
+   离窄排“电梯厅”标签的“厅”字形约 1 px；仍与终端图标形状区分），
+   2px 蓝色边框 + 白底 + 11px 蓝字写圆里；狗专用航点用橙色边框+橙字。
+   白底盖住地面小圆环，避免数字与圆环叠糊；用 line-height 居中
+   （渲染循环用 display:block/none 切换，不能用 flex 居中）。 */
+.waypoint-marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  box-sizing: border-box;
+  border: 2px solid #1d6ce0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 22px;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.waypoint-marker.dog-only {
+  border-color: #d97706;
+  color: #b45309;
+}
+
+/* P2-4 顶栏窄屏收拢（<1200px）：场景下拉收窄到 150px；“全局复位”只留图标；
+   “20Hz 实时连接”徽标只留绿点 + “20Hz”，去掉“实时连接”四个字。 */
+@media (max-width: 1199px) {
+  .scene-select {
+    min-width: 150px;
+    max-width: 150px;
+  }
+  .reset-btn .reset-text {
+    display: none;
+  }
+  .reset-btn {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .conn-detail {
+    display: none;
+  }
+}

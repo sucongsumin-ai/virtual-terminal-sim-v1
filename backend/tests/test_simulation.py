@@ -76,7 +76,8 @@ def test_pair_antenna_alignment() -> None:
     first.pose.roll, first.pose.pitch = 6, -4
     second.pose.roll, second.pose.pitch = -3, 8
     second.target_lift_height = 1.9
-    run_steps(engine, 4)
+    # 杆速 0.2 m/s 时 0.8→1.9 m 需 5.5 s，6 s 才够升到位 + 云台收敛。
+    run_steps(engine, 6)
     metrics = engine.pair_alignment
     assert metrics["is_aligned"] and metrics["los_status"] == "LoS"
     assert max(metrics["ugv_01_angle_error_deg"], metrics["ugv_02_angle_error_deg"]) < 0.1
@@ -94,7 +95,8 @@ def test_pair_antenna_alignment() -> None:
     run_steps(engine, 0.1)
     assert engine.pair_alignment["los_status"] == "LoS"
     second.target_lift_height = 0.8
-    run_steps(engine, 2)
+    # 杆速 0.2 m/s 时 1.9→0.8 m 需 5.5 s，6 s 才够降到障碍物（1.05 m）以下。
+    run_steps(engine, 6)
     assert engine.pair_alignment["los_status"] == "NLoS"
     assert engine.pair_alignment["is_aligned"]
     engine.dynamic_obstacles.clear()
@@ -132,6 +134,129 @@ def test_pair_antenna_alignment() -> None:
     engine.set_alignment_mode("off")
     run_steps(engine, 4)
     assert engine.pair_alignment is None and (first.gimbal_yaw, first.gimbal_pitch) == (32, 12)
+
+
+def test_align_duration_gimbal_only() -> None:
+    """对准耗时（第二阶段 P2-3）：纯转云台约 1.5–2 s，不含升杆。
+
+    两车出生点待命、杆高不动时开自动对准：ugv_02 云台需转约 110°（60°/s），
+    耗时约 1.8 s；快照 last_align_duration_s 记首次对齐的仿真秒，
+    last_align_includes_mast 为 False；关闭对准后保留上一次数字。
+    """
+    engine = SimulationEngine()
+    engine.switch_scene("corridor_lab")
+    engine.set_alignment_mode("ugv_pair_auto")
+    duration = None
+    for _ in range(100):
+        engine.step(0.05)
+        duration = engine.pair_alignment["last_align_duration_s"]
+        if duration is not None:
+            break
+    assert duration is not None, "5 s 内未完成对准"
+    assert 1.2 <= duration <= 2.5, duration
+    assert engine.pair_alignment["last_align_includes_mast"] is False
+    assert engine.pair_alignment["is_aligned"]
+    engine.set_alignment_mode("off")
+    assert engine.pair_alignment is None
+    assert engine._last_align_duration_s == duration  # 关闭后保留上一次数字
+
+
+def test_align_duration_with_mast() -> None:
+    """对准耗时（第二阶段 P2-3）：含升杆 0.8→2.2 m 约 7 s，分档为含升杆。
+
+    杆速 0.2 m/s 时 0.8→2.2 m 需 7.0 s，云台约 1.8 s 先转完，
+    耗时由升杆决定，约 7 s（专家验收允差 7–10 s）。
+    """
+    engine = SimulationEngine()
+    engine.switch_scene("corridor_lab")
+    for term in engine.terminals.values():
+        if term.terminal_id in ("ugv_01", "ugv_02"):
+            term.target_lift_height = 2.2
+    engine.set_alignment_mode("ugv_pair_auto")
+    duration = None
+    for _ in range(240):
+        engine.step(0.05)
+        duration = engine.pair_alignment["last_align_duration_s"]
+        if duration is not None:
+            break
+    assert duration is not None, "12 s 内未完成对准"
+    assert 6.5 <= duration <= 9.0, duration
+    assert engine.pair_alignment["last_align_includes_mast"] is True
+    assert engine.pair_alignment["is_aligned"]
+
+
+def test_align_duration_mast_pending_at_entry() -> None:
+    """对准耗时回归（第二阶段 P2-3）：关对准期间设杆高 2.2 再重开对准，
+    杆在升、云台只剩约 0.1 s 重瞄，必须等杆到位才记含升杆耗时约 7 s。
+
+    实测发现的 bug：关对准时云台会往手动目标回摆（terminal.step 的
+    pair_gimbal_target=None 分支），重开后云台 0.1 s 就锁，旧逻辑不等杆
+    停稳就记 0.09 s（纯转云台），含升杆档永远量不到 7–10 s。
+    """
+    engine = SimulationEngine()
+    engine.switch_scene("corridor_lab")
+    engine.set_alignment_mode("ugv_pair_auto")
+    first = None
+    for _ in range(100):
+        engine.step(0.05)
+        first = engine.pair_alignment["last_align_duration_s"]
+        if first is not None:
+            break
+    assert first is not None and 1.2 <= first <= 2.5, first
+    engine.set_alignment_mode("off")
+    for term in engine.terminals.values():
+        if term.terminal_id in ("ugv_01", "ugv_02"):
+            term.target_lift_height = 2.2
+    run_steps(engine, 0.5)  # 关着对准走 0.5 s：云台回摆约 30°，杆升约 0.1 m
+    engine.set_alignment_mode("ugv_pair_auto")
+    second = None
+    for _ in range(240):
+        engine.step(0.05)
+        second = engine.pair_alignment["last_align_duration_s"]
+        if second is not None and second != first:
+            break
+    assert second is not None and second != first, engine.pair_alignment
+    assert 6.0 <= second <= 9.5, second
+    assert engine.pair_alignment["last_align_includes_mast"] is True
+
+
+def test_align_duration_already_aligned_then_mast() -> None:
+    """对准耗时回归（第二阶段 P2-3）：进会话时已对齐，不立刻记 0.1 s；
+    同一会话里再升杆，等杆到位才记含升杆耗时约 7 s。
+
+    实测发现的 bug：会话开始时两车已经对齐，旧逻辑在 t0 当场记一个 0.1 s，
+    之后升杆也不会重记，面板上“含升杆”档永远量不到 7–10 s。
+    """
+    engine = SimulationEngine()
+    engine.switch_scene("corridor_lab")
+    engine.set_alignment_mode("ugv_pair_auto")
+    first = None
+    for _ in range(100):
+        engine.step(0.05)
+        first = engine.pair_alignment["last_align_duration_s"]
+        if first is not None:
+            break
+    assert first is not None and 1.2 <= first <= 2.5, first
+    # 关闭再开，什么都不动：不记新耗时，保留上一次。
+    engine.set_alignment_mode("off")
+    engine.set_alignment_mode("ugv_pair_auto")
+    for _ in range(10):
+        engine.step(0.05)
+    assert engine._last_align_duration_s == first
+    assert engine.pair_alignment["last_align_duration_s"] == first
+    # 同一会话里升杆：等杆到位才记，含升杆约 7 s（0.5 s 等待 + 7.0 s 升杆）。
+    for term in engine.terminals.values():
+        if term.terminal_id in ("ugv_01", "ugv_02"):
+            term.target_lift_height = 2.2
+    second = None
+    for _ in range(240):
+        engine.step(0.05)
+        second = engine.pair_alignment["last_align_duration_s"]
+        if second is not None and second != first:
+            break
+    assert second is not None and second != first, engine.pair_alignment
+    assert 6.5 <= second <= 9.5, second
+    assert engine.pair_alignment["last_align_includes_mast"] is True
 
 
 def test_heterogeneous_terrain_rejection() -> None:
@@ -246,7 +371,8 @@ def test_ugv_tasks_and_actuators() -> None:
                     x=14.0,
                     y=6.65,
                     z=0.0,
-                    dwell_sec=4.0,
+                    # 杆速 0.2 m/s 时 0.8→2.2 m 需约 7 s，停留须覆盖升杆时间。
+                    dwell_sec=8.0,
                     action=WaypointAction(lift_height=2.2, gimbal_yaw=60.0),
                 )
             ],
@@ -762,6 +888,10 @@ if __name__ == "__main__":
     tests = [
         test_four_scenes_and_switching,
         test_pair_antenna_alignment,
+        test_align_duration_gimbal_only,
+        test_align_duration_with_mast,
+        test_align_duration_mast_pending_at_entry,
+        test_align_duration_already_aligned_then_mast,
         test_heterogeneous_terrain_rejection,
         test_ugv_tasks_and_actuators,
         test_dog_posture_demo_and_fault_injections,

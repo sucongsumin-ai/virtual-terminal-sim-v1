@@ -290,11 +290,13 @@ export function buildSceneGroup(sceneJson, textures) {
   };
 
   // Subtle architectural base grid (softened so it doesn't compete with floor tiles)
+  // 残留（审阅第六节问题 3）：网格背景线加深到 #e2e8f0；不透明度 0.72→1.0，
+  // 让渲染出的线色就是 #e2e8f0（原来 0.72 透明度下与浅底混合后比 #e2e8f0 更淡）。
   const maxDim = Math.max(sceneJson.width, sceneJson.height);
-  const grid = new THREE.GridHelper(maxDim + 10, Math.ceil((maxDim + 10) / 2), 0xb8c5d1, 0xdce4ec);
+  const grid = new THREE.GridHelper(maxDim + 10, Math.ceil((maxDim + 10) / 2), 0xb8c5d1, 0xe2e8f0);
   grid.position.set(sceneJson.width / 2, -0.06, sceneJson.height / 2);
   grid.material.transparent = true;
-  grid.material.opacity = 0.72;
+  grid.material.opacity = 1.0;
   grid.userData.planEdge = true;
   root.add(grid);
 
@@ -479,9 +481,11 @@ export function buildSceneGroup(sceneJson, textures) {
         const probe = addBoxWithEdges(fg, 0.045, 0.036, 0.032, 0xcbd5e1, 1.0, 0x475569);
         probe.position.set(cx + pileL / 2 + 0.022, z + 0.175, cy + cz);
       }
+      // 残留：充电桩信标灯材质色统一成电量绿 #16a34a（原亮绿 0x4ade80），
+      // 只改材质色，发光色/发光强度/其他参数不变。
       const beacon = new THREE.Mesh(
         new THREE.BoxGeometry(pileL * 0.42, 0.026, pileW * 0.42),
-        new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 0.75 })
+        new THREE.MeshStandardMaterial({ color: 0x16a34a, emissive: 0x22c55e, emissiveIntensity: 0.75 })
       );
       beacon.position.set(cx, z + pileH + 0.014, cy);
       fg.add(beacon);
@@ -515,9 +519,13 @@ export function buildSceneGroup(sceneJson, textures) {
     fg.add(ring);
 
     const lbl = makeLabelSprite(wp.point_id, isDogOnly ? 'rgba(180,83,9,0.88)' : 'rgba(29,108,224,0.85)');
-    lbl.scale.set(1.45, 0.38, 1);
+    // 返工：航点标签和终端状态浮标是同一个毛病——固定世界尺寸 Sprite，
+    // OBSERVE 相机离得近（约 3.5 m）时 1.45 m 宽的药丸约 300 px，横在画面中央挡天线和杆。
+    // 3D/2D 下缩小到 0.7×0.18 m（只显示名字，验收文件建议值），OBSERVE 下在 setView 里直接隐藏，只留地面圆环。
+    lbl.scale.set(0.7, 0.18, 1);
     lbl.position.set(wp.x, (wp.z || 0) + 0.58, wp.y);
     lbl.userData.mapOverlay = true;
+    lbl.userData.waypointLabel = true;
     fg.add(lbl);
   }
 
@@ -526,6 +534,7 @@ export function buildSceneGroup(sceneJson, textures) {
   const fullHeightObjs = [];
   const planOnlyObjs = [];
   const corridorMapSprites = [];
+  const waypointLabels = [];
   const planMaterialMeshes = [];
   root.traverse((obj) => {
     if (obj.userData.planEdge) planEdges.push(obj);
@@ -533,6 +542,7 @@ export function buildSceneGroup(sceneJson, textures) {
     if (obj.userData.fullHeight) fullHeightObjs.push(obj);
     if (obj.userData.planOnly) planOnlyObjs.push(obj);
     if (isCorridor && obj.isSprite && obj.userData.mapOverlay) corridorMapSprites.push(obj);
+    if (obj.isSprite && obj.userData.waypointLabel) waypointLabels.push(obj);
     if (obj.userData.planMaterial) planMaterialMeshes.push(obj);
   });
 
@@ -543,6 +553,10 @@ export function buildSceneGroup(sceneJson, textures) {
     for (const obj of details) obj.visible = !plan;
     for (const obj of fullHeightObjs) obj.visible = !plan && !cut;
     for (const obj of planOnlyObjs) obj.visible = plan;
+    // 返工：OBSERVE 下隐藏航点标签（只留地面圆环），3D/2D 下保留缩小后的标签。
+    // 残留（审阅第六节问题 2）：2D 下也隐藏 3D 药丸标签，改由 DOM 空心圆 + 数字
+    // （SceneViewport.jsx 的 .waypoint-marker，位置与航点一致），只在 3D 下保留药丸。
+    for (const obj of waypointLabels) obj.visible = mode === '3D';
     for (const obj of corridorMapSprites) obj.material.depthTest = !plan && !cut;
     for (const obj of planMaterialMeshes) {
       obj.material = plan ? obj.userData.planMaterial : obj.userData.surfaceMaterial;

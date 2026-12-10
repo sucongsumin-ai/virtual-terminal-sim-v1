@@ -28,6 +28,14 @@ ALIGN_STATE_CODES: Dict[str, int] = {
     "LOCKED": 2,
 }
 
+# 链路等级数值编码（MQTT measurement 的 value 是数值，字符串发不出去）：
+# 优=2 / 中=1 / 差=0。link_grade 字符串本身不进 MQTT。
+LINK_GRADE_CODES: Dict[str, int] = {
+    "优": 2,
+    "中": 1,
+    "差": 0,
+}
+
 
 def terminal_id_to_node_id(terminal_id: str) -> str:
     return terminal_id.replace("_", "-")
@@ -499,6 +507,21 @@ class PlatformV2ProtocolHandler:
             )
         else:
             metrics.append(("floor_idx", "floor", float(term.floor_idx)))
+
+        # 链路 4 指标（第二阶段 P2-4）：仅挂在 ugv_01 节点下，且仅当双车对准
+        # 快照存在时才发；不对准 / 对准关闭时不发，不发陈旧值。等级用数值编码，
+        # 因为 measurement 的 value 是数值（沿用 align_state_code 的先例）：
+        # 优=2 / 中=1 / 差=0。沿用现有 1 s 间隔、QoS 1，不单独提频。
+        pair = self.engine.pair_alignment
+        if self.terminal_id == "ugv_01" and pair is not None:
+            metrics.extend(
+                [
+                    ("path_loss_db", "dB", round(pair["path_loss_db"], 2)),
+                    ("snr_db", "dB", round(pair["snr_db"], 2)),
+                    ("rate_mbps", "Mbps", round(pair["rate_mbps"], 2)),
+                    ("link_grade_code", "code", float(LINK_GRADE_CODES.get(pair["link_grade"], 0))),
+                ]
+            )
 
         captured_at = round(now_utc, 3)
         if self._active_task_id is not None:

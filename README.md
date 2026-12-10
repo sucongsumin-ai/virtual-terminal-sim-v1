@@ -1,14 +1,17 @@
 # 虚拟多终端仿真系统（VTS-V1）
 
-轻量级 **Web 2D/3D 异构多终端仿真与协同调度平台**，包含 1 台虚拟巡检机器车（`ugv_01`）与 1 台虚拟四足机器狗（`dog_01`）。采用 **React + Vite + Three.js** 前端与 **Python FastAPI + WebSocket** 后端，内置 4 套真实感建筑/园区场景、多层地形感知 A* 寻路、6 类单机任务、2 类车狗协同模式与符合 `platform/v2` 协议的 MQTT 上位平台适配层。
+轻量级 **Web 2D/3D 异构多终端仿真与协同调度平台**，包含 2 台虚拟巡检机器车（`ugv_01`、`ugv_02`，后者为正式虚拟终端，不对应新增真机采购）与 1 台虚拟四足机器狗（`dog_01`）。采用 **React + Vite + Three.js** 前端与 **Python FastAPI + WebSocket** 后端，内置 4 套真实感建筑/园区场景、多层地形感知 A* 寻路、6 类单机任务、2 类车狗协同模式、双车天线链路模型与符合 `platform/v2` 协议的 MQTT 上位平台适配层。
 
 ---
 
 ## 核心特性
 
 ### 1. 明亮建筑沙盘与工业样机 3D 模型
-* **多视角一键切换**：支持 `2D 俯视调度视图`（`stairwell_2f` 自动按 1F/2F 分层防误触）、`3D 建筑沙盘视图`（1.2 m 剖切矮墙 / 全高墙切换、全景 / 聚焦 UGV / 聚焦 DOG / 柔和跟随）及 `第一视角 (FPV)`。
-* **60 Hz 流畅渲染**：15 Hz WebSocket 遥测写入 ref，60 Hz 渲染循环内对位姿与最短角度差 `yaw` 平滑插值，配合固定容量轨迹缓冲、车轮自转、四足步态动画与柔和接触阴影。
+* **多视角一键切换**：支持 `2D 俯视调度视图`（`stairwell_2f` 自动按 1F/2F 分层防误触）、`3D 建筑沙盘视图`（1.2 m 剖切矮墙 / 全高墙切换、全景 / 聚焦 UGV / 聚焦 DOG）及默认的 `第三人称跟随 (OBSERVE)` 视角（跟随 `ugv_01`，终端状态浮标改由画面右上角固定芯片显示，不挡视线中央）。
+* **双车天线链路（3D 几何链路级）**：`ugv_01 ↔ ugv_02` 平板相控阵链路随 20 Hz 步进更新——距离、对准角误差、LoS/NLoS → 路损、SNR、可达速率（理论上限）、链路等级（优/中/差）。参数集中在 `backend/link_config.json`，全部为假设值（载频 5.8 GHz、带宽 20 MHz、发射功率 20 dBm、增益各 8 dBi、噪声系数 5 dB，待课题组确认）；NLoS 附加按穿墙数计：首堵 15 dB、每多一堵 +8 dB、上限 30 dB（假设值）；速率 = 香农公式 + 100 Mbps 封顶。链路等级改由 SNR 定（2026-12-10）：优 SNR≥60 dB、中 40–60 dB、差 <40 dB，速率恒撞 100 Mbps 封顶不再用速率定等级。等级翻转只保证演示冻结点位（两车距 4.46 m，NLoS 时 SNR 56.29 dB→中）；距离过近时（如 2.46 m 挡 1 堵后 SNR 61.46 dB）15 dB 不够降档、仍为优，属阈值特性，不是 bug，不要为凑演示改阈值。右侧“双车对准”卡片主信号并排显示路损 / SNR / 穿墙数 / 等级色块，可达速率（理论上限）移到下面一行小字并写“速率已封顶，看 SNR”，另给香农理论值（未封顶）作对照，下方一行“本次对准耗时 X.X s（纯转云台 / 含升杆）”；3D 波束按等级变绿/黄/红，NLoS 变红色虚线并在中点写 SNR 和等级（如“NLoS · SNR 56 dB · 中”）；终端头顶 HUD 只在聚焦 / 跟随视角下显示一行小字“SNR XX dB · 等级 · 速率已封顶”；链路等级或 LoS 翻转时记一条日志事件，可见文案写路损 / SNR 的变化（例如“路损 77→92 dB · SNR 55→40 dB”）。双车采集（DualCollect）采样记录含穿墙数 / 路损 / SNR / 速率 / 香农理论值（未封顶）5 列，CSV 可导出，运行记录汇总含“平均路损 / 平均 SNR / 平均速率 / 平均穿墙数 / LoS 占比”。链路对比演示（`POST /api/v1/link-compare`，`corridor_lab`）：同一对点位（ugv_01 (20.5, 8.9) / ugv_02 (25.0, 8.9)，隔走廊南侧临时箱，顶高 1.05 m），杆高 0.8 m vs 2.2 m 各跑一次定点采集，摘要并排给 Δ路损 / ΔSNR（约 15 dB）；Δ速率 = 0 是预期（两次都撞 100 Mbps 封顶）。MQTT 桥接在 `ugv_01` 节点下 1 秒上报链路 4 指标（`path_loss_db`、`snr_db`、`rate_mbps`、`link_grade_code`，优=2/中=1/差=0），仅当双车对准快照存在时才发。
+* **伸缩杆（仿真参数，按杨博目标值，厂家回复后再校准）**：三级套接伸缩杆（`0.8–2.5 m`），升降速度 `0.2 m/s`（河南杨博多螺杆伸缩杆目标区间 0.1–0.3 m/s 的中值，假设值）；`0.8→2.2 m` 约 7 秒。一次完整对准 + 升杆约 7–10 秒，只转云台不对杆的纯对准仍是 2–4 秒。移动互锁（车走时杆 ≤0.9 m）、软件限位 + 硬件限位、急停保留。
+* **2 分钟演示（`corridor_lab`、1× 倍速）**：0:00–0:20 开阔处对准变绿满格 → 0:20–0:50 移到立柱后变 NLoS、路损上升（穿墙 +15 dB，另有距离变化）、SNR 下降、等级由“优”变“中”，速率撞 100 Mbps 封顶不动（速率已封顶，看 SNR） → 0:50–1:20 杆从 0.8 m 升到 2.2 m（约 7 秒）、LoS 翻回、路损 / SNR 回升、等级回“优” → 1:20–2:00 跑一次定点采集，运行记录里出 LoS 占比、平均 SNR / 平均速率 / 香农理论值（未封顶）、CSV 可导出。演示结束采集完成后杆自动回落到 0.8 m（DualCollect 既有行为），画面回到低杆 NLoS，属正常收尾状态。
+* **60 Hz 流畅渲染**：20 Hz WebSocket 遥测写入 ref，60 Hz 渲染循环内对位姿与最短角度差 `yaw` 平滑插值，配合固定容量轨迹缓冲、车轮自转、四足步态动画与柔和接触阴影。
 * **工业级低模细节**：
   * `ugv_01`：低重心四轮底盘、斜切车头、包覆式轮罩、三级套接伸缩杆（`0.8–2.5 m`）与光电云台（`-180°~180°`）。
   * `dog_01`：收窄中段石墨骨架、暖黄斜面外壳、顶置雷达与 X 型四足折腿（支持 `STAND / WALK / CROUCH / CLIMB_STAIRS / TILT_15` 精确接地运动学）。
@@ -29,7 +32,7 @@
   * `RELAY_HANDOFF`（跨地形接力协同）：`ugv_01` 驶至平地交接点升杆 2.2 m 中继 → 触发 `HANDOFF_READY` → `dog_01` 爬楼/越障打卡并返航，全程云台 20 Hz 跟踪对准，3D 画面显示动态虚线光束与实时距离浮标。
   * `ESCORT_TRACK`（动态定距跟随 + 云台自动对准）：`dog_01` 领航、`ugv_01` 动态调速保持期望间距（`3.0–12.0 m`），低于 `2.5 m` 自动停等防碰撞，云台全程实时瞄准。
 * **3 项异常注入**：投放/清除临时障碍物（绕行或 `PATH_BLOCKED` 停障，移除后自动恢复）、模拟低电量 18% 自动返航充电、模拟定位丢失报错（`ERROR`）与人工恢复。
-* **演示级交互面板**：全中文状态徽章、3 标签页分层（默认「一键演示」/ 三步向导「自定义任务」含地图选点开关 /「异常测试」）、底部固定快捷控制条、右侧一键收起全屏 3D 及底部折叠式离散事件日志（上限 200 条防刷屏）。
+* **演示级交互面板**：全中文状态徽章、3 标签页分层（默认「双车通信」/「演示与任务」/「手动与测试」）、底部状态栏（仅协同 / 演示 / 采集 / 任务进行时出现；返航充电在「手动与测试」→ 终端详情卡片里）、右侧一键收起全屏 3D 及底部折叠式离散事件日志（默认收起，点标题条展开；上限 200 条防刷屏；日志 JSON 默认只留摘要，点“详情”才展开）。顶栏倍速默认只留 1×，2×/5× 收到“更多倍速”里；切到 2×/5× 时顶栏出现黄色提示“时延数字不作数”。
 
 ---
 
@@ -41,32 +44,43 @@ vts-v1/
 ├── README.md
 ├── .gitignore
 ├── backend/
+│   ├── link_config.json               # 链路模型参数（全部假设值，见第 1 节）
 │   ├── requirements.txt               # fastapi, uvicorn[standard], pydantic, paho-mqtt
-│   ├── main.py                        # FastAPI 入口、REST 接口、15 Hz WS 推送、静态前端托管
+│   ├── main.py                        # FastAPI 入口、REST 接口、20 Hz WS 推送、静态前端托管
 │   ├── models.py                      # 通用遥测、单机/协同任务、控制指令与事件模型
+│   ├── run_history.py                 # 运行记录、采样存储、CSV 导出与采集汇总
 │   ├── adapter/
 │   │   ├── platform_adapter.py        # PlatformAdapter 抽象适配层与默认实现
 │   │   └── platform_v2_mqtt.py        # platform/v2 MQTT 协议状态机与 Paho-MQTT 桥接器
 │   ├── engine/
+│   │   ├── antenna_alignment.py       # 双车天线几何对准、数墙（按足迹去重）与 LoS/NLoS 判断
+│   │   ├── link_model.py              # 链路模型：路损 / SNR / 可达速率（理论上限）/ 等级，纯函数可单测
+│   │   ├── link_compare.py            # 链路对比演示编排：同一对点位，杆高 0.8 m vs 2.2 m 各跑一次定点采集
 │   │   ├── scene_loader.py            # Scene JSON 加载、多层语义栅格化与标高查询
 │   │   ├── pathfinder.py              # 地形感知多层 A* 寻路与动态障碍阻塞检测
-│   │   ├── terminal.py                # ugv_01 / dog_01 状态机、运动学与电量模型
+│   │   ├── terminal.py                # ugv_01 / ugv_02 / dog_01 状态机、运动学与电量模型
 │   │   ├── coordinator.py             # 车狗协同协调器（RELAY_HANDOFF / ESCORT_TRACK）
+│   │   ├── dual_collect.py            # 双车定点 / 移动采集（采样含路损 / SNR / 速率）
+│   │   ├── dual_align_demo.py         # 双车动态对准演示（高低杆位 + 移动跟踪）
 │   │   └── simulator.py               # 20 Hz 仿真引擎、倍速控制、场景切换与异常注入
 │   ├── scenes/                        # 4 套独立 Scene JSON 场景描述文件
 │   └── tests/
-│       ├── test_simulation.py         # 核心仿真、4 场景、异构拒单、异常与协同回归测试 (8 套件)
-│       └── test_platform_v2.py        # platform/v2 官方 Schema 与生命周期离线测试 (4 套件)
+│       ├── test_simulation.py         # 核心仿真、4 场景、异构拒单、异常与协同回归测试、对准耗时 4 项 (22 项)
+│       ├── test_collection_runs.py    # 双车采集、双车对准演示、链路对比演示、历史记录与 CSV 回归测试 (3 项 + 对比演示 1 项)
+│       ├── test_link_model.py         # 链路模型单元测试：对准 10 m LoS / 遮挡 30 m NLoS / 对准误差 10° / 数墙 2 堵 23 dB / 4 堵封顶 30 dB (5 项)
+│       ├── test_antenna_alignment.py  # 数墙单元测试：观测窗/玻璃隔断计 1 堵、两堵独立墙计 2 堵、动态障碍物、冻结点位、楼梯间回归 (7 项)
+│       ├── test_mqtt_link_metrics.py  # MQTT 链路 4 指标测试：仅 ugv_01、有对准快照时 1 s 上报，关闭后停发 (3 项)
+│       └── test_platform_v2.py        # platform/v2 官方 Schema 与生命周期离线测试 (6 项，只在联调环境跑)
 └── frontend/
     ├── package.json
     ├── vite.config.js
     ├── index.html
     └── src/
-        ├── App.jsx
+        ├── App.jsx                    # 默认视角 OBSERVE（跟随 ugv_01）
         ├── styles.css
         ├── api/client.js
-        ├── components/                # TopBar, ControlPanel, LogDrawer
-        └── scene3d/                   # SceneViewport, sceneBuilder, robotModels
+        ├── components/                # TopBar, ControlPanel, CollectionPanel, RunHistory, LogDrawer
+        └── scene3d/                   # SceneViewport, sceneBuilder, robotModels, observeCamera
 ```
 
 ---
@@ -118,8 +132,14 @@ npm run dev
 ```powershell
 $env:PYTHONPATH = "$PWD;$PWD\.venv\Lib\site-packages"
 python backend\tests\test_simulation.py
+python backend\tests\test_collection_runs.py
+python backend\tests\test_link_model.py
+python backend\tests\test_antenna_alignment.py
+python backend\tests\test_mqtt_link_metrics.py
 python backend\tests\test_platform_v2.py
 ```
+
+`test_platform_v2.py` 只在双平台联调环境跑：它校验报文是否符合上位平台的官方契约，需要仓库外的合同文件（`platform-v2-api/contracts/endpoint-v2.schema.json` 与 `endpoint-v2.examples.json`，放在本仓库的父目录，与 `virtual-terminal-sim-v1` 同级）。没有这两个文件时，它打印缺失清单并以 SKIP 退出，不伪造合同文件、不编假 schema。`jsonschema`（校验用）已装在 `.venv` 里。
 
 ---
 

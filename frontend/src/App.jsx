@@ -26,6 +26,7 @@ function getDiscreteKey(msg, obstacleKey) {
     msg.coop_state ? `${msg.coop_state.active}:${msg.coop_state.phase}` : '',
     msg.collection ? `${msg.collection.run_id}:${msg.collection.phase}` : '',
     msg.dual_align_demo ? `${msg.dual_align_demo.demo_id}:${msg.dual_align_demo.phase}` : '',
+    msg.link_compare ? `${msg.link_compare.compare_id}:${msg.link_compare.phase}` : '',
   ].join('#');
 }
 
@@ -37,12 +38,15 @@ export default function App() {
   const [alignment, setAlignment] = useState(null);
   const [collection, setCollection] = useState(null);
   const [dualAlignDemo, setDualAlignDemo] = useState(null);
+  const [linkCompare, setLinkCompare] = useState(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
 
-  const [viewMode, setViewModeRaw] = useState('3D');
+  // 默认视角 OBSERVE（跟随 ugv_01）：默认 3D 下终端太小看不清，
+  // OBSERVE 已验证够大够清晰；只改默认值，不改视角逻辑。
+  const [viewMode, setViewModeRaw] = useState('OBSERVE');
   const setViewMode = useCallback((mode) => {
     const safeMode = mode === '2D' || mode === 'OBSERVE' ? mode : '3D';
     setViewModeRaw(safeMode);
@@ -59,7 +63,7 @@ export default function App() {
 
   const seenEventIdsRef = useRef(new Set());
   const currentSceneIdRef = useRef(null);
-  const viewModeRef = useRef('3D');
+  const viewModeRef = useRef('OBSERVE');
   const bannerTimerRef = useRef(null);
   const liveTelemetryRef = useRef({
     terminals: null,
@@ -127,6 +131,7 @@ export default function App() {
       setAlignment(msg.pair_alignment ?? null);
       setCollection(msg.collection ?? null);
       setDualAlignDemo(msg.dual_align_demo ?? null);
+      setLinkCompare(msg.link_compare ?? null);
       if (obstacleKey !== lastObstacleKeyRef.current) {
         lastObstacleKeyRef.current = obstacleKey;
         setObstacles(msg.obstacles || []);
@@ -361,6 +366,17 @@ export default function App() {
     }
   };
 
+  const handleLinkCompare = async () => {
+    try {
+      const result = linkCompare?.phase && ['PREPARING', 'LOW_RUN', 'HIGH_RUN'].includes(linkCompare.phase)
+        ? await api.cancelLinkCompare()
+        : await api.startLinkCompare();
+      setLinkCompare(result);
+    } catch (err) {
+      showBanner(err.message);
+    }
+  };
+
   const handleControlGimbal = async (terminalId, payload) => {
     try {
       await api.controlGimbal(terminalId, payload);
@@ -452,12 +468,16 @@ export default function App() {
           onToggleAlignment={handleAlignmentToggle}
           collection={collection}
           dualAlignDemo={dualAlignDemo}
+          linkCompare={linkCompare}
+          onLinkCompare={handleLinkCompare}
+          speedMultiplier={speedMultiplier}
           onDualAlignDemo={handleDualAlignDemo}
           onCollectionUpdate={setCollection}
           onCollectionResync={async (reason) => {
             showBanner(`状态已过期：${reason}`, 'warn');
             const state = await api.getState();
             setCollection(state.collection ?? null);
+            setLinkCompare(state.link_compare ?? null);
             if (state.scene_id !== sceneData?.scene_id) await loadSceneJson(state.scene_id);
           }}
           onOpenHistory={() => setHistoryOpen(true)}

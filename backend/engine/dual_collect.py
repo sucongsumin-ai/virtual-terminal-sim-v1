@@ -154,6 +154,11 @@ class DualCollect:
         payload = dict(timestamp=utc_now(), elapsed_sim_s=round(self.elapsed, 6), point_index=self.index + 1,
                        distance_3d_m=metrics["distance_3d_m"], los_status=metrics["los_status"],
                        is_aligned=metrics["is_aligned"],
+                       blocked_walls=metrics.get("blocked_walls"),
+                       path_loss_db=metrics.get("path_loss_db"),
+                       snr_db=metrics.get("snr_db"),
+                       rate_mbps=metrics.get("rate_mbps"),
+                       shannon_uncapped_mbps=metrics.get("shannon_uncapped_mbps"),
                        angle_error_deg={tid: metrics[f"{tid}_angle_error_deg"] for tid in PAIR_IDS})
         for tid, term in self.terms.items():
             payload[tid] = dict(pose=term.pose.model_dump(), lift_height=term.lift_height,
