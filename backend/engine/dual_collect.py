@@ -45,6 +45,24 @@ def preset_points(scene):
         for tid in PAIR_IDS}) for shift in (0, 2)]
 
 
+# 阶段 2（模块 4）：DualCollect 旧阶段名 → 采集程序五阶段新名映射表
+# （方案 §3.2/§6：两套名字并存，不硬套；MOVING ≈ NAVIGATE、
+# ALIGNING ≈ SETTLE+ALIGN、COLLECTING ≈ CAPTURE，VERIFY 为新增阶段，
+# DualCollect 的点间切换 NEXT_POINT 对应 VERIFY 后的落盘校验与检查点）。
+# 旧阶段名保持不变（历史记录与既有测试依赖），snapshot() 同时给出新名。
+COLLECTOR_PHASE_MAP = {
+    "PLANNING": "NAVIGATE",
+    "LOWERING": "NAVIGATE",   # 降杆至 0.9 m 是 NAVIGATE 前的互锁准备
+    "MOVING": "NAVIGATE",
+    "ALIGNING": "SETTLE+ALIGN",
+    "COLLECTING": "CAPTURE",
+    "NEXT_POINT": "VERIFY",   # 点间切换：落盘校验 + 检查点已完成才进下一测点
+    "COMPLETED": "COMPLETED",
+    "CANCELLED": "ABORTED",
+    "FAILED": "ABORTED",
+}
+
+
 class DualCollect:
     def __init__(self, engine, request):
         self.engine = engine
@@ -66,8 +84,14 @@ class DualCollect:
     def active(self):
         return self.phase not in ("COMPLETED", "CANCELLED", "FAILED")
 
+    @property
+    def collector_phase(self) -> str:
+        """采集程序五阶段新名（与旧 phase 并存，见 COLLECTOR_PHASE_MAP）。"""
+        return COLLECTOR_PHASE_MAP.get(self.phase, self.phase)
+
     def snapshot(self):
         return dict(run_id=self.run_id, mode=self.request.mode, phase=self.phase,
+                    collector_phase=self.collector_phase,
                     point_index=self.index + 1, point_count=len(self.points),
                     sample_count=self.sample_count, message=self.message)
 

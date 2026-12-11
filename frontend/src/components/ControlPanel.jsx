@@ -120,6 +120,7 @@ export default function ControlPanel({
   const taskOptions = isUgv ? UGV_TASKS : DOG_TASKS;
 
   const panelBodyRef = useRef(null);
+  const compareSummaryRef = useRef(null);
   const [activeTab, setActiveTab] = useState('collect');
   const [showTelemetryDetail, setShowTelemetryDetail] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -159,6 +160,13 @@ export default function ControlPanel({
       setPresetWpId(sceneData.waypoints[0].point_id);
     }
   }, [sceneData?.scene_id]);
+
+  // 对比演示跑完、摘要区出现后，把它滚到面板可见位置，避免被压在折叠滚动线下方。
+  useEffect(() => {
+    if (linkCompare?.summary) {
+      compareSummaryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [linkCompare?.summary]);
 
   const activeT = telemetry?.[selectedTerminal];
   const commandTerminal = [selectedTerminal, ...Object.keys(TERMINALS)].find((id) =>
@@ -515,10 +523,10 @@ export default function ControlPanel({
                 </div>
               )}
               {alignment && (
-                <small className="muted">可达速率 {alignment.rate_mbps == null ? '—' : `${alignment.rate_mbps.toFixed(0)} Mbps`}（理论上限）· 速率已封顶，看 SNR{alignment.shannon_uncapped_mbps == null ? '' : ` · 香农理论值（未封顶）${alignment.shannon_uncapped_mbps.toFixed(0)} Mbps`}</small>
+                <small className="muted" style={{ display: 'block' }}>可达速率 {alignment.rate_mbps == null ? '—' : `${alignment.rate_mbps.toFixed(0)} Mbps`}（理论上限）· 速率已封顶，看 SNR{alignment.shannon_uncapped_mbps == null ? '' : ` · 香农理论值（未封顶）${alignment.shannon_uncapped_mbps.toFixed(0)} Mbps`}</small>
               )}
               {alignment && (
-                <small className="muted">图例：绿波束 = 已对齐 LoS · 红虚线 = 被挡住 NLoS · 等级色块按 SNR：优绿 / 中黄 / 差红</small>
+                <small className="muted" style={{ display: 'block' }}>图例：绿波束 = 已对齐 LoS · 红虚线 = 被挡住 NLoS · 等级色块按 SNR：优绿 / 中黄 / 差红</small>
               )}
               {alignment && (
                 <div className="align-duration" role="status">
@@ -545,7 +553,7 @@ export default function ControlPanel({
                 <small role="status">{linkCompare.message}{compareActive ? ` · 已用 ${linkCompare.elapsed_s} s` : ''}</small>
               )}
               {linkCompare?.summary && (
-                <div className="compare-summary">
+                <div className="compare-summary" ref={compareSummaryRef}>
                   <div className="kv-grid">
                     <div className="kv-item"><span className="kv-label">低杆 0.8 m · LoS 占比</span><span className="kv-val">{linkCompare.summary.low.los_ratio == null ? '—' : `${Math.round(linkCompare.summary.low.los_ratio * 100)}%`}</span></div>
                     <div className="kv-item"><span className="kv-label">高杆 2.2 m · LoS 占比</span><span className="kv-val">{linkCompare.summary.high.los_ratio == null ? '—' : `${Math.round(linkCompare.summary.high.los_ratio * 100)}%`}</span></div>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import logging
+import os
 import sqlite3
 import time
 import uuid
@@ -82,6 +83,14 @@ class SimulationEngine:
         self.pair_alignment = None
         # 仿真时钟（秒，20 Hz 步进累计；倍速下仍按仿真秒计，对准耗时用它）。
         self.sim_time_s = 0.0
+        # 墙钟（秒，按真实流逝累计，不随倍速缩放；与 sim_time_s 分开记，方案 §2.4）。
+        self.wall_time_s = 0.0
+        # 电量档位（方案 §2.4）：demo（默认）| realistic；环境变量可预设。
+        self.battery_profile = os.environ.get("VTS_BATTERY_PROFILE", "demo")
+        if self.battery_profile not in ("demo", "realistic"):
+            self.battery_profile = "demo"
+        for term in self.terminals.values():
+            term.set_battery_profile(self.battery_profile)
         # 链路翻转日志用：只记等级 / LoS 翻转那一刻，不每步记。
         self._last_link_grade = None
         self._last_link_los = None
@@ -235,6 +244,20 @@ class SimulationEngine:
             {"scene_id": self.current_scene.scene_id},
         )
         return {"reset": True, "scene_id": self.current_scene.scene_id}
+
+    def set_battery_profile(self, profile: str) -> str:
+        """切换电量档位（demo|realistic），soc 保持不变，两档都保留。"""
+        if profile not in ("demo", "realistic"):
+            raise ValueError(f"未知 battery_profile: {profile!r}，只允许 demo|realistic")
+        self.battery_profile = profile
+        for term in self.terminals.values():
+            term.set_battery_profile(profile)
+        self.emit_event(
+            "SCENE", "BATTERY_PROFILE_CHANGED", None,
+            f"电量档位切换为 {profile}（demo=演示加速，realistic=真实功率模型）",
+            {"battery_profile": profile},
+        )
+        return self.battery_profile
 
     def set_speed(self, multiplier: float) -> float:
         allowed = (1.0, 2.0, 5.0)
@@ -644,6 +667,7 @@ class SimulationEngine:
     def step(self, dt_real: float) -> None:
         dt_sim = dt_real * self.speed_multiplier
         self.sim_time_s += dt_sim
+        self.wall_time_s += dt_real
         # Sub-step when speed multiplier is high to keep collision & waypoint accuracy crisp
         sub_steps = max(1, int(math.ceil(dt_sim / 0.05)))
         sub_dt = dt_sim / sub_steps
@@ -679,6 +703,9 @@ class SimulationEngine:
             "scene_id": self.current_scene.scene_id,
             "scene_name": self.current_scene.name,
             "speed_multiplier": self.speed_multiplier,
+            "sim_time_s": round(self.sim_time_s, 2),
+            "wall_time_s": round(self.wall_time_s, 2),
+            "battery_profile": self.battery_profile,
             "timestamp_ms": int(time.time() * 1000),
             "obstacles": [o.model_dump() for o in self.dynamic_obstacles],
             "terminals": {tid: term.to_telemetry().model_dump() for tid, term in self.terminals.items()},

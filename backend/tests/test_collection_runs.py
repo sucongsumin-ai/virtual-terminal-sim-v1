@@ -569,6 +569,12 @@ def check_link_compare():
             assert "blocked_walls" in lines[0], lines[0]
             assert len(lines) == 26, len(lines)  # 表头 + 25 条样本
         assert summary["low"]["mast_m"] == LOW_MAST_M and summary["high"]["mast_m"] == HIGH_MAST_M
+        # 演示结束要自清：本次投放的临时箱已清除，重复演示不会残留障碍物。
+        from backend.engine.link_compare import PRESET_OBSTACLE
+        assert not any(
+            abs(o.x - PRESET_OBSTACLE["x"]) < 0.01 and abs(o.y - PRESET_OBSTACLE["y"]) < 0.01
+            for o in engine.dynamic_obstacles
+        ), engine.dynamic_obstacles
     finally:
         engine.history.close()
 

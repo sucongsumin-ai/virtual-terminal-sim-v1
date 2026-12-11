@@ -139,11 +139,41 @@ class LinkCompare:
         self.phase, self.message = phase, message
         self._pending_start = None
 
+    def _cleanup_injected_obstacle(self):
+        """清除本次演示自己投放的临时箱，只删 PRESET_OBSTACLE 坐标那一个。
+
+        不用 inject_obstacle(action="remove")：它是 pop 最后一条障碍物，
+        演示期间用户若又加了别的障碍，会误删别人的。场景预设的临时箱
+        （演示开始前已在场、obstacle_injected=False）不在清理范围。
+        """
+        if not self.obstacle_injected:
+            return
+        self.obstacle_injected = False
+        engine = self.engine
+        removed = [
+            o for o in engine.dynamic_obstacles
+            if abs(o.x - PRESET_OBSTACLE["x"]) < 0.01
+            and abs(o.y - PRESET_OBSTACLE["y"]) < 0.01
+            and abs(o.w - PRESET_OBSTACLE["w"]) < 0.01
+            and abs(o.h - PRESET_OBSTACLE["h"]) < 0.01
+        ]
+        if not removed:
+            return
+        engine.dynamic_obstacles[:] = [o for o in engine.dynamic_obstacles if o not in removed]
+        try:
+            engine.emit_event("ALERT", "OBSTACLE_REMOVED", None, "链路对比演示结束，已清除演示投放的临时箱", {})
+        except Exception:
+            pass
+        for term in engine.terminals.values():
+            term.check_dynamic_obstacles(engine.current_scene, engine.dynamic_obstacles, removed=True)
+
     def finish(self, phase, message):
         if not self.active and phase not in ("DONE", "FAILED", "CANCELLED"):
             return
         was_active = self.active
         self.phase, self.message = phase, message
+        if was_active:
+            self._cleanup_injected_obstacle()
         if was_active and self.engine.collection and self.engine.collection.active:
             try:
                 self.engine.cancel_collection(internal=True)

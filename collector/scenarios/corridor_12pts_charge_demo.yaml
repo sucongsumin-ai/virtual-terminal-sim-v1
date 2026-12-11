@@ -1,0 +1,43 @@
+# 阶段 1 验收场景：方案 A 单点→多点（corridor_lab，12 点）
+# 含一次 <20%→90% 回充续作断点恢复演示（--charge-demo）。
+# 点位沿主走廊 y=7.5 自西向东，间距 2 m；杆高 2.2 m；dwell 3 s / 5 Hz。
+# 任务结构遵循契约 v1.0-draft（collector/contract/）。
+# 注意：gimbal yaw/pitch 为 null 表示自动对准（按对端锚点位置算）。
+
+operation: "measurement.multi_point_collect"
+task_id: "TASK_CORRIDOR_12PTS_DEMO"
+scene_id: "corridor_lab"
+mode: "stationary"
+points:
+  - { point_id: "P001", x: 10.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P002", x: 12.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P003", x: 14.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P004", x: 16.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P005", x: 18.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P006", x: 20.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P007", x: 22.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P008", x: 24.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P009", x: 26.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P010", x: 28.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P011", x: 30.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+  - { point_id: "P012", x: 32.0, y: 7.5, yaw_deg: 90.0, mast_height_m: 2.2, gimbal: { yaw_deg: null, pitch_deg: null } }
+rf:
+  freq_hz: 5800000000
+  bandwidth_hz: 20000000
+  tx_gain_db: 20
+  rx_gain_db: 8
+  sample_rate_hz: 20000000
+  capture_s: 3.0
+acquisition:
+  dwell_s: 3.0
+  sample_hz: 5
+  settle_timeout_s: 90
+  align_timeout_s: 20
+  max_retries_per_point: 2
+loop:
+  loop_count: 1
+  return_to_base: false
+charge:
+  return_soc_pct: 20
+  resume_soc_pct: 90
+  resume_policy: "auto_resume_next_point"

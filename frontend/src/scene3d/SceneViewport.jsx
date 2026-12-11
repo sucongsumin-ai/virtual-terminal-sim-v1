@@ -1032,6 +1032,17 @@ const SceneViewport = React.memo(function SceneViewport({
         }
       }
 
+      // 临时障碍的红色 Sprite 标签与终端 statusTag 用同一个显隐开关：
+      // OBSERVE 下隐藏（相机离得近，固定世界尺寸标签会压在波束与车体之间），
+      // 切回 3D / 2D 恢复显示；只动标签，障碍箱体本身不动。
+      if (t.obstacleGroup) {
+        for (const obstacle of t.obstacleGroup.children) {
+          obstacle.traverse((obj) => {
+            if (obj.isSprite && obj.userData.obstacleLabel) obj.visible = mode !== 'OBSERVE';
+          });
+        }
+      }
+
       const activeId = TERMINALS[selId] ? selId : 'ugv_01';
       if (mode === 'OBSERVE') {
         observeCtrl.update({
@@ -1103,6 +1114,20 @@ const SceneViewport = React.memo(function SceneViewport({
       // 芯片直接定位到终端头顶（投影到屏幕），字小，不用 3D billboard。
       const showLinkHud = mode !== '2D' && Boolean(pair) && (mode === 'OBSERVE' || Boolean(stateRef.current.focusedId));
       const hudTextDue = now - lastHudTextAt > 500;
+      // 顶部避让：.hud-link-tag 用 translate(-50%,-100%) 贴在终端头顶，终端靠近
+      // 画面顶部时标签会飘进左上角按钮条（.hud-top-left）；量出按钮条在视口内的
+      // 实际范围，标签与其横向重叠时下压到按钮条底部之下，不重叠时不干预。
+      const hudBarEl = container.querySelector('.hud-top-left');
+      let hudBar = null;
+      if (hudBarEl) {
+        const cRect = container.getBoundingClientRect();
+        const bRect = hudBarEl.getBoundingClientRect();
+        hudBar = {
+          left: bRect.left - cRect.left,
+          right: bRect.right - cRect.left,
+          bottom: bRect.bottom - cRect.top,
+        };
+      }
       for (const id of ['ugv_01', 'ugv_02']) {
         const el = linkHudElsRef.current[id];
         if (!el) continue;
@@ -1120,10 +1145,21 @@ const SceneViewport = React.memo(function SceneViewport({
         const w = container.clientWidth;
         const h = container.clientHeight;
         const x = (tmpHudPos.x * 0.5 + 0.5) * w;
-        const y = (-tmpHudPos.y * 0.5 + 0.5) * h;
+        let y = (-tmpHudPos.y * 0.5 + 0.5) * h;
         if (x < -60 || x > w + 60 || y < -24 || y > h + 24) {
           el.style.display = 'none';
           continue;
+        }
+        if (hudBar) {
+          // 标签高约 22px（translate -100% 后顶边在 y-22）；半宽按 110px 估
+          // （文字“SNR 62 dB · 优 · 速率已封顶”约 170px），与按钮条横向
+          // 重叠且顶边会撞进按钮条时，下压到按钮条底部 + 6px 之下。
+          const tagH = 22;
+          const tagHalfW = 110;
+          const overlapsX = x + tagHalfW > hudBar.left && x - tagHalfW < hudBar.right;
+          if (overlapsX && y - tagH < hudBar.bottom + 6) {
+            y = hudBar.bottom + 6 + tagH;
+          }
         }
         el.style.display = 'block';
         el.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;

@@ -74,6 +74,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ speed_multiplier: speedMultiplier }),
     }),
+  // 电量档位切换（方案 §2.4）：demo=演示加速（默认），realistic=真实功率模型。
+  setBatteryProfile: (batteryProfile) =>
+    request('/sim/battery-profile', {
+      method: 'POST',
+      body: JSON.stringify({ battery_profile: batteryProfile }),
+    }),
   resetSim: () => request('/sim/reset', { method: 'POST' }),
   injectObstacle: (payload) =>
     request('/sim/faults/obstacle', {

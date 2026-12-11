@@ -14,7 +14,7 @@ platform/v2 报文是否符合上位平台的官方契约，需要仓库外的�
 jsonschema 的作用：用官方 schema 校验每一条发出 / 收到的报文
 （register / measurement / command / authorization / result / ack），
 是“报文合不合契约”的唯一依据。没有它，测试只能比字段名，比不出类型、
-必填项和取值范围。安装：``pip install jsonschema``（本机 .venv 已装 4.26.0）。
+必填项和取值范围。安装：``pip install -r backend/requirements.txt``（jsonschema 已列入依赖，各机器 .venv 按 requirements 重建，不要只在某一台机器上手动装一次）。
 
 如果合同文件缺失，本文件在导入时不崩溃：``__main__`` 直接打印缺失清单并
 以 SKIP 退出；测试函数被调用时会报出同样的缺失清单。

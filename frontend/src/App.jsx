@@ -43,6 +43,8 @@ export default function App() {
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
+  // 双时钟 + 电量档位（方案 §2.4）：遥测同时标仿真时间/墙钟时间与档位。
+  const [simClock, setSimClock] = useState({ sim_time_s: 0, wall_time_s: 0, battery_profile: 'demo' });
 
   // 默认视角 OBSERVE（跟随 ugv_01）：默认 3D 下终端太小看不清，
   // OBSERVE 已验证够大够清晰；只改默认值，不改视角逻辑。
@@ -137,6 +139,11 @@ export default function App() {
         setObstacles(msg.obstacles || []);
       }
       setSpeedMultiplier(msg.speed_multiplier || 1);
+      setSimClock({
+        sim_time_s: msg.sim_time_s ?? 0,
+        wall_time_s: msg.wall_time_s ?? 0,
+        battery_profile: msg.battery_profile ?? 'demo',
+      });
     };
 
     const pushLiveSnapshot = (msg) => {
@@ -258,6 +265,16 @@ export default function App() {
     try {
       await api.setSpeed(sp);
       setSpeedMultiplier(sp);
+    } catch (err) {
+      showBanner(err.message);
+    }
+  }, [showBanner]);
+
+  // 电量档位切换（方案 §2.4）：demo 与 realistic 两档都保留，不二选一。
+  const handleBatteryProfileChange = useCallback(async (profile) => {
+    try {
+      await api.setBatteryProfile(profile);
+      setSimClock((prev) => ({ ...prev, battery_profile: profile }));
     } catch (err) {
       showBanner(err.message);
     }
@@ -427,6 +444,8 @@ export default function App() {
         currentSceneId={sceneData?.scene_id}
         viewMode={viewMode}
         speedMultiplier={speedMultiplier}
+        simClock={simClock}
+        onBatteryProfileChange={handleBatteryProfileChange}
         wsConnected={wsConnected}
         onSceneSwitch={handleSceneSwitch}
         onViewModeChange={handleViewModeChange}

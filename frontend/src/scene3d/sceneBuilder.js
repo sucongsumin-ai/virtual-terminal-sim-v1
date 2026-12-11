@@ -676,6 +676,8 @@ export function buildObstacleMesh(obs) {
   const lbl = makeLabelSprite('临时障碍', 'rgba(220,38,38,0.92)');
   lbl.scale.set(1.9, 0.46, 1);
   lbl.position.set(obs.x, (obs.z || 0) + h + 0.5, obs.y);
+  // 标记：供 SceneViewport 在 OBSERVE 下与终端 statusTag 同开关隐藏。
+  lbl.userData.obstacleLabel = true;
   group.add(lbl);
 
   group.userData.floorIdx = obs.floor_idx ?? 0;

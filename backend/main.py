@@ -79,6 +79,9 @@ def _build_telemetry_payload(events: list[Dict[str, Any]], server_mono_ms: float
             "type": "telemetry",
             "scene_id": engine.current_scene.scene_id,
             "speed_multiplier": engine.speed_multiplier,
+            "sim_time_s": round(engine.sim_time_s, 2),
+            "wall_time_s": round(engine.wall_time_s, 2),
+            "battery_profile": engine.battery_profile,
             "timestamp_ms": int(time.time() * 1000),
             "server_mono_ms": round(server_mono_ms, 1),
             "obstacles": [o.model_dump() for o in engine.dynamic_obstacles],
@@ -428,6 +431,20 @@ def send_coop_command(payload: Dict[str, Any]) -> Dict[str, Any]:
 def set_speed(req: SpeedRequest) -> Dict[str, Any]:
     val = engine.set_speed(req.speed_multiplier)
     return {"speed_multiplier": val}
+
+
+class BatteryProfileRequest(BaseModel):
+    battery_profile: str
+
+
+@app.post("/api/v1/sim/battery-profile")
+def set_battery_profile(req: BatteryProfileRequest) -> Dict[str, Any]:
+    """切换电量档位（demo|realistic），soc 保持不变，两档都保留（方案 §2.4）。"""
+    try:
+        val = engine.set_battery_profile(req.battery_profile)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"battery_profile": val}
 
 
 @app.post("/api/v1/sim/reset")

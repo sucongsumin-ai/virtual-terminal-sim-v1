@@ -9,6 +9,7 @@ from backend.engine.pathfinder import PathPoint, TerrainUnreachableError, find_p
 from backend.engine.scene_loader import SceneData
 from backend.engine.task_summary import TASK_NAMES, terminal_summary, waypoint_label
 from backend.engine.traffic import ParkingUnavailable
+from backend.engine.battery_model import BatteryModel
 from backend.models import (
     AlertInfo,
     DynamicObstacle,
@@ -64,10 +65,18 @@ class VirtualTerminal:
         self.floor_idx: int = 0
         self.speed_mps: float = 0.0
         self.speed_scale: float = 1.0
-        self.battery_pct: float = 100.0
+        # 电量双档（方案 §2.4）：demo（默认，既有加速值）| realistic（真实功率模型）。
+        # 能量积分一律用 dt_sim（仿真秒）× 真实功率，倍速只缩放 dt_sim。
+        # battery_pct 是与模型同步的 property：外部直接赋值（如故障注入、
+        # 既有测试）同样会同步进模型，不会被下一步覆盖。
+        self.battery_profile: str = "demo"
+        self._battery = BatteryModel(soc_pct=100.0, profile="demo")
+        self.battery_pct = 100.0
         self.low_battery_threshold: float = 20.0
         self.resume_charge_threshold: float = 90.0
         self._suspended_task: Optional[Dict[str, Any]] = None
+        # NAVIS 急停锁存（替身接口层）：触发后拒绝新任务，直至手动清除。
+        self.estop_active: bool = False
 
         # State machine
         self.state: TaskState = TaskState.IDLE
@@ -124,6 +133,14 @@ class VirtualTerminal:
         self._completed_steps: int = 0
         self._total_steps: int = 0
 
+    @property
+    def battery_pct(self) -> float:
+        return self._battery.soc_pct
+
+    @battery_pct.setter
+    def battery_pct(self, value: float) -> None:
+        self._battery.soc_pct = max(0.0, min(100.0, float(value)))
+
     def reset_for_scene(self, scene: SceneData) -> None:
         self.scene_id = scene.scene_id
         self.traffic_order = 0
@@ -141,6 +158,7 @@ class VirtualTerminal:
         self.floor_label = scene.get_floor_label(self.floor_idx, z)
         self.speed_mps = 0.0
         self.battery_pct = 96.0 if self.terminal_type == TerminalType.UGV else 92.0
+        self.estop_active = False
         self.state = TaskState.IDLE
         self._paused_from_state = None
         self.alert = None
@@ -158,6 +176,29 @@ class VirtualTerminal:
         self._gimbal_demo_hold = 0.0
         self.posture = "STAND"
         self.trail = [[round(self.pose.x, 2), round(self.pose.y, 2), round(self.pose.z, 2)]]
+
+    def set_battery_profile(self, profile: str) -> None:
+        """切换电量档位（demo|realistic），soc 保持不变，两档都保留。"""
+        if profile not in ("demo", "realistic"):
+            raise ValueError(f"未知 battery_profile: {profile!r}，只允许 demo|realistic")
+        self.battery_profile = profile
+        self._battery.profile = profile
+
+    def set_estop(self, active: bool) -> None:
+        """NAVIS 急停：触发时立即停车并取消当前任务，锁存直至清除。"""
+        if active:
+            self.speed_mps = 0.0
+            self.estop_active = True
+            if self.task_id is not None:
+                self._clear_task_runtime()
+            self._set_state(TaskState.IDLE, "急停已触发")
+            self._emit("ALERT", "ESTOP", self.terminal_id,
+                       f"{self.terminal_id} 急停已触发，已停车并取消任务",
+                       {"estop": True})
+        else:
+            self.estop_active = False
+            self._emit("ALERT", "ESTOP_CLEARED", self.terminal_id,
+                       f"{self.terminal_id} 急停已清除", {"estop": False})
 
     def _clear_task_runtime(self) -> None:
         if self.task_id:
@@ -258,6 +299,8 @@ class VirtualTerminal:
         scene: SceneData,
         dynamic_obstacles: List[DynamicObstacle],
     ) -> Dict[str, Any]:
+        if self.estop_active:
+            raise ValueError(f"{self.terminal_id} 急停已触发，请先清除急停再下发任务")
         if self.state == TaskState.ERROR:
             raise ValueError(f"{self.terminal_id} 当前处于 ERROR 状态，请先执行恢复或复位")
 
@@ -622,8 +665,14 @@ class VirtualTerminal:
         if self.task_id and self.state not in (TaskState.IDLE, TaskState.ERROR, TaskState.CHARGING):
             self._execution_s += dt
 
-        # Battery consumption & charging
+        # Battery consumption & charging（双档模型，方案 §2.4）。
+        # 注意：step() 传入的 dt 已是 dt_sim（simulator 按 speed_multiplier 缩放后），
+        # 能量积分一律用 dt_sim，倍速只改墙钟推进速度，不改能量语义。
         self._update_battery(dt, scene, dynamic_obstacles)
+
+        if self.estop_active:
+            self.speed_mps = 0.0
+            return
 
         if self.state in (TaskState.IDLE, TaskState.PAUSED, TaskState.ERROR):
             self.speed_mps = 0.0
@@ -684,21 +733,25 @@ class VirtualTerminal:
             self.align_state = "IDLE"
 
     def _update_battery(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
-        mins = dt / 60.0
+        """电量推进：委托 BatteryModel（demo 既有加速值 / realistic 真实功率模型）。
+
+        dt 在此即 dt_sim。状态映射：CHARGING→charging，MOVING/RETURNING→moving，
+        其余→idle；升杆移动中 realistic 档按升杆峰值功率计。
+        """
         if self.state == TaskState.CHARGING:
-            self.battery_pct = min(100.0, self.battery_pct + 3.0 * mins)
-            return
-
-        if self.terminal_type == TerminalType.UGV:
-            rate = 1.2 if self.state in (TaskState.MOVING, TaskState.RETURNING) else 0.5
+            state = "charging"
+        elif self.state in (TaskState.MOVING, TaskState.RETURNING):
+            state = "moving"
         else:
-            if self.state in (TaskState.MOVING, TaskState.RETURNING):
-                cur_terrain = scene.get_terrain(self.floor_idx, self.pose.x, self.pose.y)
-                rate = 2.5 if cur_terrain == TerrainType.STAIRS else 1.8
-            else:
-                rate = 0.6
-
-        self.battery_pct = max(0.0, self.battery_pct - rate * mins)
+            state = "idle"
+        is_dog = self.terminal_type != TerminalType.UGV
+        mast_moving = (self.terminal_type == TerminalType.UGV
+                       and abs(self.target_lift_height - self.lift_height) > 0.005)
+        dog_on_stairs = False
+        if is_dog and state == "moving":
+            dog_on_stairs = scene.get_terrain(self.floor_idx, self.pose.x, self.pose.y) == TerrainType.STAIRS
+        self.battery_pct = self._battery.step(
+            dt, state, mast_moving=mast_moving, is_dog=is_dog, dog_on_stairs=dog_on_stairs)
         self._trigger_low_battery_return(scene, dynamic_obstacles, reason="低电自动返航")
 
     def _step_moving(self, dt: float, scene: SceneData, dynamic_obstacles: List[DynamicObstacle]) -> None:
@@ -988,11 +1041,21 @@ class VirtualTerminal:
 
     def to_telemetry(self) -> TerminalTelemetry:
         extra: Dict[str, Any]
+        # 电压占位式 V(soc)=45.5+3.5×soc（待实测换表）；充电时 +1.2 V 沿用旧值。
         bms_voltage = round(
-            45.5 + (self.battery_pct / 100.0) * 3.5 + (1.2 if self.state == TaskState.CHARGING else 0.0),
+            self._battery.voltage + (1.2 if self.state == TaskState.CHARGING else 0.0),
             2,
         )
-        bms_current = 10.0 if self.state == TaskState.CHARGING else (-7.5 if abs(self.speed_mps) > 0.05 else -2.0)
+        if self.battery_profile == "realistic":
+            # 真实档电流由占位功率/电压算出（充电为正、放电为负）；demo 档沿用旧值。
+            _state = ("charging" if self.state == TaskState.CHARGING else
+                      "moving" if self.state in (TaskState.MOVING, TaskState.RETURNING) else "idle")
+            _mast_moving = (self.terminal_type == TerminalType.UGV
+                            and abs(self.target_lift_height - self.lift_height) > 0.005)
+            _power_w = self._battery.load_power_w(_state, mast_moving=_mast_moving)
+            bms_current = round(-_power_w / max(self._battery.voltage, 1.0), 2)
+        else:
+            bms_current = 10.0 if self.state == TaskState.CHARGING else (-7.5 if abs(self.speed_mps) > 0.05 else -2.0)
         if self.terminal_type == TerminalType.UGV:
             extra = {
                 "lift_height": round(self.lift_height, 2),
@@ -1003,6 +1066,7 @@ class VirtualTerminal:
                 "floor": self.floor_label,
                 "bms_voltage_v": bms_voltage,
                 "bms_current_a": bms_current,
+                "battery_profile": self.battery_profile,
                 "charge_resume_pct": self.resume_charge_threshold,
                 "has_suspended_task": self._suspended_task is not None,
             }

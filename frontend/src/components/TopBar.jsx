@@ -5,6 +5,8 @@ const TopBar = React.memo(function TopBar({
   currentSceneId,
   viewMode,
   speedMultiplier,
+  simClock,
+  onBatteryProfileChange,
   wsConnected,
   onSceneSwitch,
   onViewModeChange,
@@ -97,6 +99,23 @@ const TopBar = React.memo(function TopBar({
               {sp}×
             </button>
           ))}
+        </div>
+
+        {/* 双时钟 + 电量档位（方案 §2.4）：仿真时间/墙钟时间同时标，档位 demo=演示加速、realistic=真实功率模型。 */}
+        <div className="ctrl-group">
+          <span
+            className="ctrl-label"
+            title={`电量档位：${simClock?.battery_profile === 'realistic' ? '真实功率模型（48V/24Ah，充电 1.5h）' : '演示加速（充电 +3.0%/min）'}；仿真时间按倍速推进，墙钟时间按真实流逝`}
+          >
+            电量{simClock?.battery_profile === 'realistic' ? '真实' : '演示'} · 仿真 {(simClock?.sim_time_s ?? 0).toFixed(1)}s / 墙钟 {(simClock?.wall_time_s ?? 0).toFixed(1)}s
+          </span>
+          <button
+            className={simClock?.battery_profile === 'realistic' ? 'active' : ''}
+            title="切到真实功率档（续航测算用；日常演示请用演示档）"
+            onClick={() => onBatteryProfileChange?.(simClock?.battery_profile === 'realistic' ? 'demo' : 'realistic')}
+          >
+            切{simClock?.battery_profile === 'realistic' ? '演示档' : '真实档'}
+          </button>
         </div>
 
         {/* P2-4：窄屏下“全局复位”只留图标（.reset-btn .reset-text 隐藏）。 */}

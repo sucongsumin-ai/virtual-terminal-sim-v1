@@ -1,0 +1,88 @@
+# 采集程序车载端配置（方案 §5.3：留车载端配置，不进上位表单）。
+# 上位只管“测什么”（scene/points/rf/dwell/loop/charge），车载端管“怎么测得稳”。
+# 功率分档、杆速等均为占位值，待实测替换。
+
+navis:
+  http_base: "http://127.0.0.1:8880"
+  ws_base: "ws://127.0.0.1:9090"
+  # 【阶段 3 真车切换占位】底盘 IP 切换只改上面两项，不改代码：
+  # 真车到货后把 127.0.0.1 换成车载底盘实际 IP（HTTP :8880 / WS :9090），
+  # 启动时 main 会先调 GET {prefix}/health 预检，不通则拒绝启动、明确报错。
+  terminal_id: "ugv_01"
+  peer_terminal_id: "ugv_02"
+  # 单车模式 mock 链路的固定对端锚点（ugv_02 待命位；占位，不代表实测链路）。
+  peer_anchor: { x: 5.35, y: 9.85, mast_height_m: 2.2 }
+
+battery:
+  profile: "demo"  # demo | realistic（默认 demo；续航测算切 realistic）
+  return_soc_pct: 20
+  resume_soc_pct: 90
+
+acquisition:
+  dwell_s: 3.0
+  sample_hz: 5
+  nav_timeout_s: 120
+  settle_timeout_s: 90
+  align_timeout_s: 20
+  max_retries_per_point: 2
+  settle_window_s: 1.0
+  # SETTLE/CAPTURE 门限不在此配置：写死在 collector/state_machine.py 的
+  # SETTLE_THRESHOLDS 门限表与 CAPTURE_* 常量中（方案 §3.2，2026-12-11 组合整改：
+  # 慢层均值漂移 10 cm、SETTLE 超时 90 仿真秒）。旧阈值键
+  # settle_pos_m / settle_yaw_deg / settle_vel_mps / settle_ang_vel_radps /
+  # settle_covariance_m2 / capture_drift_m / capture_vel_mps 已清理（不再被读取）。
+  align_settle_s: 2.5  # 升杆+云台对准后消振（2–3 s）
+  mast_speed_mps: 0.2  # 占位杆速，待实测替换
+
+# 【阶段 3 真车切换占位】上装驱动切换：只改 driver 一项，不改代码。
+# navis_http：经 :8880 上装族（VTS 替身 / 底盘原生接口，当前默认）。
+# serial：工控机串口直连杆/云台控制器（真车大概率走这条路，见方案 §2.3）。
+# network：工控机网口直连杆/云台控制器。
+# serial/network 目前是接口占位：真车未到，启动即明确报错、拒绝启动，
+# 绝不静默回落 navis_http 冒充实采。真车到货后填串口/网口地址再切 driver。
+payload:
+  driver: "navis_http"  # navis_http | serial | network
+  serial_port: ""  # 真车到货后填，如 /dev/ttyUSB0（Linux）或 COM3（Windows 工控机）
+  serial_baud: 115200
+  network_host: ""  # 真车到货后填控制器 IP
+  network_port: 0  # 真车到货后填控制器端口
+
+rf:
+  driver: "mock"  # 【阶段 3】mock | uhd：只改这一项切换；uhd 未接通时启动即明确报错，绝不静默回落 mock
+  freq_hz: 5800000000
+  bandwidth_hz: 20000000
+  tx_gain_db: 20
+  rx_gain_db: 8
+  sample_rate_hz: 20000000
+  capture_s: 3.0
+  clock_source: "internal"  # internal | gpsdo | external_10mhz_1pps（阶段 1 默认 internal）
+  clock_locked: false
+
+odom:
+  buffer_maxlen: 5000
+  flush_interval_s: 5
+  flush_frames: 256
+
+# 误差注入开关（方案 §4.1/§5.3：留车载端配置，不进上位表单）。
+# 只在 VTS 替身侧生效；采集程序与实车链路永远不注入。
+# 真实开关状态以替身为准：采集启动时向替身查询并写入 run_manifest.json；
+# 本地配置仅为离线默认值（替身查不到时兜底）。
+error_injection:
+  enabled: false
+  profile: "off"  # off | low | medium | high（默认 off 关闭）
+  seed: 20261210
+
+writer:
+  run_root: "runs"
+  gzip_odom: true
+
+mqtt:
+  enabled: false
+  broker: "127.0.0.1"
+  port: 1883
+  node_id: "ugv-01"
+  username: ""
+  password: ""
+
+# 阶段 1 验收用快进倍速（经 NAVIS /test/speed 钩子设置，仅替身演示用）。
+sim_speed_multiplier: 5.0

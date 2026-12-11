@@ -1,0 +1,65 @@
+# NAVIS 方言配置（Dialect Mapping），方案 §2.2。
+# 采集端 collector/config/navis_dialect.yaml 与 VTS 端
+# backend/adapter/navis_dialect.yaml 为同一份内容，两边同值。
+# 原则：Dialect 层只翻译，不决策；超时/重试/互锁在采集程序层，不进 Dialect。
+# 真车到货抓包后只需改此配置或薄适配层。
+# 前缀歧义（/urlApi vs /apiUrl）只改 http_prefix 这一行。
+# 未知键直接报错，不静默猜测。
+
+transport:
+  http_base: "http://127.0.0.1:8880"
+  ws_base: "ws://127.0.0.1:9090"
+  http_prefix: "/urlApi"
+  timeout_ms:
+    goto: 5000
+    mast: 3000
+    gimbal: 3000
+    odom: 1000
+    battery: 2000
+    estop: 2000
+
+# 内部规范统一为度 + 米 + 秒，边界处一次性换算。
+units:
+  angle: deg
+  length: m
+  speed: m/s
+  time: s
+
+# 只做键名映射，不做语义转换；未知键直接报错，不静默猜测。
+fields:
+  pose:
+    x: x
+    y: y
+    yaw: yaw
+    floor_idx: floor_idx
+    linear_vel: linear_vel
+    angular_vel: angular_vel
+    covariance_trace: covariance_trace
+    localization_status: localization_status
+    timestamp_mono_ms: timestamp_mono_ms
+    timestamp_utc_ms: timestamp_utc_ms
+  battery:
+    soc: soc_pct
+    voltage: voltage_v
+    current: current_a
+    charging: charging
+    charge_state: charge_state
+  mast:
+    height: lift_height
+    target_height: target_lift_height
+  gimbal:
+    yaw: gimbal_yaw
+    pitch: gimbal_pitch
+
+# 状态机只认内部枚举。
+enums:
+  localization_status:
+    ok: ["OK", "TRACKED"]
+    degraded: ["DEGRADED"]
+    lost: ["LOST", "localization_lost"]
+  task_state:
+    idle: ["IDLE"]
+    moving: ["MOVING", "NAVIGATE"]
+    paused: ["PAUSED"]
+    charging: ["CHARGING"]
+    error: ["ERROR"]

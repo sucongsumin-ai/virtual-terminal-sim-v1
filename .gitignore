@@ -21,3 +21,9 @@ Thumbs.db
 *.tmp
 
 /runtime/
+
+# 证据与运行产物：代码只推，不推截图/证据
+runs/
+*.png
+*.csv
+/*.json
