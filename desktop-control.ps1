@@ -28,7 +28,7 @@ function Get-PlatformProcesses {
 
 function Test-Healthy {
     try {
-        $health = Invoke-RestMethod "$Url/api/v1/health" -TimeoutSec 2
+        $health = Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/health' -TimeoutSec 2
         return ($health.status -eq 'ok' -and $health.simulation_loop_alive -eq $true)
     } catch { return $false }
 }
