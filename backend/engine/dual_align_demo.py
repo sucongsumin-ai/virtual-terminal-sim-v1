@@ -103,6 +103,8 @@ class DualAlignDemo:
         self.demo_id = (self.history.start("vts_web", "dual_align_demo", self.scene_id, ["ugv_01", "ugv_02"])
                         if self.history else uuid4().hex)
         self.task_id = f"align-{self.demo_id}"
+        if self.history:
+            self.engine._replay_register(self.demo_id)
         self.phase = "DEPLOYING"
         self.message = ""
         self.elapsed = self.locked_for = 0.0
@@ -124,6 +126,8 @@ class DualAlignDemo:
             if phase == "COMPLETED":
                 metrics.update(self.engine.pair_alignment)
             try:
+                if not self.active:
+                    self.engine._replay_unregister(self.demo_id)
                 self.history.transition(self.demo_id, status, message, metrics)
             except sqlite3.Error:
                 if not self.active:

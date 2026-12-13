@@ -1,0 +1,309 @@
+{
+  "scene_id": "occlusion_compare",
+  "name": "长短遮挡对照",
+  "description": "40 × 16 m。南车道 1.05 m 短遮挡箱（升杆后通视）与北车道 16 m 长墙（3.0 m，沿墙持续遮挡）同场对照。仿真设计值，待建筑实测核对。",
+  "width": 40.0,
+  "height": 16.0,
+  "grid_resolution": 0.5,
+  "floors": [
+    {
+      "floor_id": "1F",
+      "floor_idx": 0,
+      "name": "长短遮挡对照",
+      "elevation_z": 0.0
+    }
+  ],
+  "zones": [
+    {
+      "id": "oc_floor",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 1.0,
+      "y": 1.0,
+      "w": 38.0,
+      "h": 14.0,
+      "z_start": 0.0,
+      "z_end": 0.0,
+      "slope_axis": null,
+      "steps": 0,
+      "label": "遮挡对照地面"
+    },
+    {
+      "id": "oc_charging",
+      "floor_idx": 0,
+      "terrain": "CHARGING_ZONE",
+      "x": 1.2,
+      "y": 6.0,
+      "w": 2.4,
+      "h": 3.4,
+      "z_start": 0.0,
+      "z_end": 0.0,
+      "slope_axis": null,
+      "steps": 0,
+      "label": "西端充电区"
+    }
+  ],
+  "portals": [],
+  "structures": [
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 12.0,
+      "y": 10.0,
+      "w": 16.0,
+      "h": 0.5,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "长遮挡墙（16 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 19.4,
+      "y": 3.4,
+      "w": 1.2,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 1.05,
+      "blocks": true,
+      "label": "短遮挡箱（1.05 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 0.7,
+      "y": 0.7,
+      "w": 38.6,
+      "h": 0.3,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "南外墙"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 0.7,
+      "y": 15.0,
+      "w": 38.6,
+      "h": 0.3,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "北外墙"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 0.7,
+      "y": 0.7,
+      "w": 0.3,
+      "h": 14.6,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "西外墙"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 39.0,
+      "y": 0.7,
+      "w": 0.3,
+      "h": 14.6,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "东外墙"
+    }
+  ],
+  "spawns": {
+    "ugv_01": {
+      "x": 5.0,
+      "y": 4.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    },
+    "ugv_02": {
+      "x": 8.5,
+      "y": 4.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    },
+    "dog_01": {
+      "x": 5.0,
+      "y": 12.5,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    }
+  },
+  "charging_points": [
+    {
+      "id": "CHG_OC",
+      "name": "西端充电位",
+      "x": 2.4,
+      "y": 7.7,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    }
+  ],
+  "preset_obstacle": {
+    "id": "OBS_OC",
+    "name": "北车道临时箱",
+    "x": 26.0,
+    "y": 12.0,
+    "w": 1.2,
+    "h": 0.8,
+    "z": 0.0,
+    "floor_idx": 0
+  },
+  "waypoints": [
+    {
+      "point_id": "P01",
+      "name": "南车道西端",
+      "x": 5.0,
+      "y": 4.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P02",
+      "name": "短遮挡西测点",
+      "x": 17.0,
+      "y": 4.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P03",
+      "name": "短遮挡东测点",
+      "x": 21.5,
+      "y": 4.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P04",
+      "name": "北车道西端",
+      "x": 8.0,
+      "y": 12.5,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P05",
+      "name": "长遮挡北测点",
+      "x": 20.0,
+      "y": 12.5,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P06",
+      "name": "长遮挡南测点",
+      "x": 20.0,
+      "y": 7.5,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P07",
+      "name": "东端汇合",
+      "x": 34.0,
+      "y": 8.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    }
+  ],
+  "templates": [
+    {
+      "template_id": "oc_ugv_short",
+      "name": "机器车：短遮挡西测点升杆",
+      "terminal_id": "ugv_01",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "P02",
+          "name": "短遮挡西测点",
+          "x": 17.0,
+          "y": 4.0,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 3,
+          "action": {
+            "lift_height": 2.2
+          }
+        }
+      ]
+    },
+    {
+      "template_id": "oc_ugv02_east",
+      "name": "机器车02：短遮挡东测点停泊",
+      "terminal_id": "ugv_02",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "P03",
+          "name": "短遮挡东测点",
+          "x": 21.5,
+          "y": 4.0,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 3
+        }
+      ]
+    },
+    {
+      "template_id": "oc_dog_patrol",
+      "name": "机器狗：北车道巡检",
+      "terminal_id": "dog_01",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "P04",
+          "name": "北车道西端",
+          "x": 8.0,
+          "y": 12.5,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 1
+        },
+        {
+          "point_id": "P05",
+          "name": "长遮挡北测点",
+          "x": 20.0,
+          "y": 12.5,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 1
+        }
+      ]
+    }
+  ]
+}

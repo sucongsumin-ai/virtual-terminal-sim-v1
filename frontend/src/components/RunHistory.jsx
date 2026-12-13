@@ -12,7 +12,7 @@ const time = (value) => value ? new Date(value).toLocaleString() : '—';
 const percent = (value) => value == null ? '—' : (100 * value).toFixed(1) + '%';
 const pageSize = 25;
 
-export default function RunHistory({ scenes, onClose }) {
+export default function RunHistory({ scenes, onClose, onReplay }) {
   const dialog = useRef(null);
   const [filters, setFilters] = useState({ source: '', task_type: '', scene: '', status: '' });
   const [offset, setOffset] = useState(0);
@@ -66,7 +66,10 @@ export default function RunHistory({ scenes, onClose }) {
         <tbody>{page.items.map(item => <tr key={item.run_id}>
           <td>{time(item.started_at)}</td><td>{sources[item.source]}</td><td>{types[item.task_type] || item.task_type}</td>
           <td>{scenes.find(s => s.scene_id === item.scene)?.name || item.scene}</td><td>{RUN_STATES[item.status]}</td>
-          <td><button onClick={() => setSelected(item.run_id)}>查看详情</button></td>
+          <td><button onClick={() => setSelected(item.run_id)}>查看详情</button>{' '}
+            <button disabled={!item.replay_available || !onReplay}
+              title={item.replay_available ? '只读回放该运行（不发控制命令）' : '该记录无回放帧/采样，无法回放'}
+              onClick={() => onReplay?.(item.run_id)}>回放</button></td>
         </tr>)}</tbody>
       </table>
       {!page.items.length && <p>没有符合条件的运行记录。</p>}
@@ -86,13 +89,29 @@ export default function RunHistory({ scenes, onClose }) {
         {' · 平均 SNR '}{record.summary.avg_snr_db == null ? '—' : `${record.summary.avg_snr_db.toFixed(1)} dB`}
         {' · 平均穿墙数 '}{record.summary.avg_blocked_walls == null ? '—' : `${record.summary.avg_blocked_walls.toFixed(1)} 堵`}
         {' · 平均角误差 '}{record.summary.mean_alignment_error_deg?.toFixed(2) ?? '—'}°</p>
+      {record.parameter_snapshot && (
+        <p>参数快照：{record.parameter_snapshot.effective_source || 'backend/link_config.json'}
+          {' · 指纹 '}{(record.parameter_snapshot.sha256 || '').slice(0, 12)}
+          {' · 注册表指纹 '}{(record.parameter_snapshot.registry_sha256 || '').slice(0, 12)}
+          {record.parameter_snapshot.params_stale ? ' · params_stale（文件已改未重启）' : ''}
+          {record.parameter_snapshot.has_parameter_drift ? ' · 有参数漂移/同名标记' : ''}
+          {' · '}{record.parameter_snapshot.source_summary || '模型假设·未核实'}</p>
+      )}
+      <p>回放数据：{record.replay_available
+        ? `可回放（回放帧 ${record.replay_frame_count ?? 0} · 采样 ${record.sample_count ?? 0}）`
+        : '无回放帧/采样，无法回放（旧记录缺数据，不伪造）'}</p>
       <div className="history-exports">
+        {record.replay_available && onReplay && (
+          <button onClick={() => onReplay(record.run_id)}>历史回放（只读）</button>)}
         <a href={api.exportRun(record.run_id, 'json')} download>导出 JSON</a>
         {record.sample_count > 0 && <a href={api.exportRun(record.run_id, 'csv')} download>导出 CSV</a>}
       </div>
       <h4>事件时间线</h4>
       <ol>{record.events.map((event, index) =>
-        <li key={index}>{time(event.timestamp)} · {RUN_STATES[event.status]} · {event.message}</li>)}</ol>
+        <li key={index}>{time(event.timestamp)}
+          {event.sim_time_s != null ? ` · 仿真 ${Number(event.sim_time_s).toFixed(1)}s` : ''}
+          {' · '}{RUN_STATES[event.status] || event.status}
+          {event.event_type ? ` · ${event.event_type}` : ''} · {event.message}</li>)}</ol>
     </section>}
   </dialog>;
 }

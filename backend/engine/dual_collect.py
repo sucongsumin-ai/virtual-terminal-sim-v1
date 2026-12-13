@@ -166,6 +166,8 @@ class DualCollect:
             error = self.engine.history.seal_samples(self.run_id)
             if error:
                 phase, message = "FAILED", f"采样写入失败：{error}"
+            # 第 7 步：结束帧须在 run 关闭前落盘。
+            self.engine._replay_unregister(self.run_id)
             self.transition(phase, message)
             self.sample_count = self.engine.history.detail(self.run_id)["sample_count"]
         except sqlite3.Error as exc:
@@ -183,6 +185,25 @@ class DualCollect:
                        snr_db=metrics.get("snr_db"),
                        rate_mbps=metrics.get("rate_mbps"),
                        shannon_uncapped_mbps=metrics.get("shannon_uncapped_mbps"),
+                       # 第 8 步链路预算分解（后端计算输出，旧字段不变）
+                       path_loss_fs_db=metrics.get("path_loss_fs_db"),
+                       align_loss_a_db=metrics.get("align_loss_a_db"),
+                       align_loss_b_db=metrics.get("align_loss_b_db"),
+                       align_loss_total_db=metrics.get("align_loss_total_db"),
+                       nlos_loss_db=metrics.get("nlos_loss_db"),
+                       tx_power_dbm=metrics.get("tx_power_dbm"),
+                       tx_gain_dbi=metrics.get("tx_gain_dbi"),
+                       rx_gain_dbi=metrics.get("rx_gain_dbi"),
+                       rx_power_dbm=metrics.get("rx_power_dbm"),
+                       noise_dbm=metrics.get("noise_dbm"),
+                       theoretical_capacity_mbps=metrics.get("theoretical_capacity_mbps"),
+                       rate_cap_mbps=metrics.get("rate_cap_mbps"),
+                       rate_capped=metrics.get("rate_capped"),
+                       link_grade=metrics.get("link_grade"),
+                       grade_snr_good_db=metrics.get("grade_snr_good_db"),
+                       grade_snr_fair_db=metrics.get("grade_snr_fair_db"),
+                       link_margin_grade_db=metrics.get("link_margin_grade_db"),
+                       parameter_source_label=metrics.get("parameter_source_label"),
                        angle_error_deg={tid: metrics[f"{tid}_angle_error_deg"] for tid in PAIR_IDS})
         for tid, term in self.terms.items():
             payload[tid] = dict(pose=term.pose.model_dump(), lift_height=term.lift_height,

@@ -147,7 +147,7 @@ function createStatusTag(initialTitle) {
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.1, 0.5, 1);
+  sprite.scale.set(1.45, 0.34, 1);
 
   let lastKey = '';
   const update = (id, state, batteryPct, accentColor) => {
@@ -258,7 +258,7 @@ export function createUgvModel(terminalId, accentColor) {
 
   // Soft ground contact shadow matching 1:1 AgileX UMR footprint (0.82 x 0.70m)
   // P2-3：接触阴影不透明度 0.34→0.49（中心有效约 0.35）。
-  const shadow = createContactShadow(0.62, 0.48, 0.49);
+  const shadow = createContactShadow(0.7, 0.54, 0.66); // 精修：接触阴影加重，车辆贴地感
   shadow.userData.exportExclude = true;
   root.add(shadow);
 

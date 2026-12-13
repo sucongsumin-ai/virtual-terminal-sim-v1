@@ -15,7 +15,7 @@ const TERRAIN_COLORS_2D = {
 
 // Bright architectural sandbox palette (high contrast, clean for projection/screenshots)
 const SURFACE_COLORS_3D = {
-  FLAT_ROAD: 0xeae8e1,
+  FLAT_ROAD: 0xd8dde3, // 精修：地面冷灰，与暖色墙体拉开对比
   RAMP: 0x8da9c4,
   STAIRS: 0xd6b07c,
   GRASS_GRAVEL: 0x8db37e,
@@ -390,13 +390,13 @@ export function buildSceneGroup(sceneJson, textures) {
       const wall = addBoxWithEdges(fg, w, realH, h, 0xe8e1d7, 1, 0x8897a3);
       wall.userData.observeOccluder = true;
       const base = addBoxWithEdges(fg, w + 0.014, baseH, h + 0.014, 0x515c61);
-      const cap = addBoxWithEdges(fg, w, capH, h, 0x909b9f);
+      const cap = addBoxWithEdges(fg, w, capH, h, 0x74828d);
       wall.position.set(cx, z + realH / 2, cy);
       base.position.set(cx, z + baseH / 2, cy);
       cap.position.set(cx, z + cutHeight - capH / 2, cy);
       applyBoxFinish(wall, textures.paint);
       applyBoxFinish(base, textures.metal);
-      mapColor(wall, 0xf3f2ee);
+      mapColor(wall, 0xe7dfcf);
       cap.userData.detail = base.userData.detail = true;
       profiles.push((plan, cut) => {
         cap.visible = cut;
@@ -674,10 +674,13 @@ export function buildObstacleMesh(obs) {
   group.add(stripe);
 
   const lbl = makeLabelSprite('临时障碍', 'rgba(220,38,38,0.92)');
-  lbl.scale.set(1.9, 0.46, 1);
-  lbl.position.set(obs.x, (obs.z || 0) + h + 0.5, obs.y);
+  lbl.scale.set(0.92, 0.22, 1);
+  // 精修：箱体标签西移下沉，与射线交点标签（上方偏南）错开，不压射线/杆顶。
+  lbl.position.set(obs.x - 1.0, (obs.z || 0) + h + 0.32, obs.y);
   // 标记：供 SceneViewport 在 OBSERVE 下与终端 statusTag 同开关隐藏。
   lbl.userData.obstacleLabel = true;
+  lbl.material.depthTest = false;
+  lbl.renderOrder = 21;
   group.add(lbl);
 
   group.userData.floorIdx = obs.floor_idx ?? 0;

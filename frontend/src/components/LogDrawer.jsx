@@ -17,7 +17,9 @@ function LogLine({ item }) {
   const payloadText = hasPayload ? shortenUuids(JSON.stringify(item.payload, null, 2)) : '';
   return (
     <div className="log-line">
-      <span className="log-time">{fmtTime(item.timestamp_ms)}</span>
+      <span className="log-time" title={`墙钟 ${fmtTime(item.timestamp_ms)}`}>
+        {item.sim_time_s == null ? fmtTime(item.timestamp_ms) : `仿真 ${Number(item.sim_time_s).toFixed(1)}s`}
+      </span>
       <span className={`log-cat ${item.category}`}>{item.category}</span>
       <span className="log-summary">{item.summary}</span>
       {hasPayload && (
@@ -48,8 +50,8 @@ const LogDrawer = React.memo(function LogDrawer({ logs, onClear }) {
     <section className={`log-drawer ${expanded ? 'expanded' : 'collapsed'}`}>
       <div className="log-header" onClick={() => setExpanded((v) => !v)}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <strong>{expanded ? '▼' : '▲'} API 报文与离散事件日志</strong>
-          <span style={{ color: '#94a3b8' }}>仅记录指令/状态机/告警/场景切换（最多保留 200 条）</span>
+          <strong>{expanded ? '▼' : '▲'} 调试日志</strong>
+          <span style={{ color: '#94a3b8' }}>指令 / 状态机 / 告警（仿真时间，最多 200 条）</span>
         </div>
         <div className="log-header-actions" onClick={(e) => e.stopPropagation()}>
           {['ALL', 'API_IN', 'STATE_CHANGE', 'ALERT', 'SCENE'].map((cat) => (

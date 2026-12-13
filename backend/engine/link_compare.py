@@ -53,6 +53,13 @@ def _run_summary(engine, run_id: str) -> Optional[Dict[str, object]]:
         "avg_rate_mbps": summary.get("avg_rate_mbps"),
         "avg_shannon_uncapped_mbps": summary.get("avg_shannon_uncapped_mbps"),
         "avg_blocked_walls": summary.get("avg_blocked_walls"),
+        "avg_path_loss_fs_db": summary.get("avg_path_loss_fs_db"),
+        "avg_align_loss_total_db": summary.get("avg_align_loss_total_db"),
+        "avg_nlos_loss_db": summary.get("avg_nlos_loss_db"),
+        "avg_rx_power_dbm": summary.get("avg_rx_power_dbm"),
+        "avg_noise_dbm": summary.get("avg_noise_dbm"),
+        "avg_theoretical_capacity_mbps": summary.get("avg_theoretical_capacity_mbps"),
+        "rate_capped_ratio": summary.get("rate_capped_ratio"),
         "mean_alignment_error_deg": summary.get("mean_alignment_error_deg"),
     }
 
@@ -243,6 +250,12 @@ class LinkCompare:
                 "rate_mbps": delta("avg_rate_mbps"),
                 "shannon_uncapped_mbps": delta("avg_shannon_uncapped_mbps"),
                 "blocked_walls": delta("avg_blocked_walls"),
+                "path_loss_fs_db": delta("avg_path_loss_fs_db"),
+                "align_loss_total_db": delta("avg_align_loss_total_db"),
+                "nlos_loss_db": delta("avg_nlos_loss_db"),
+                "rx_power_dbm": delta("avg_rx_power_dbm"),
+                "noise_dbm": delta("avg_noise_dbm"),
+                "theoretical_capacity_mbps": delta("avg_theoretical_capacity_mbps"),
             },
             "note": "Δ速率 = 0 是预期：两次都撞 100 Mbps 封顶，升杆有效看 Δ路损 / ΔSNR。",
         }

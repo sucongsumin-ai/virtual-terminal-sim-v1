@@ -1,0 +1,367 @@
+{
+  "scene_id": "warehouse_racks",
+  "name": "仓库货架多遮挡",
+  "description": "36 × 22 m。3 排 2.4 m 高货架、巷道净宽 2.8 m，横向通道宽 3.0 m；南北对测射线穿 3 排货架。仿真设计值，待建筑实测核对。",
+  "width": 36.0,
+  "height": 22.0,
+  "grid_resolution": 0.5,
+  "floors": [
+    {
+      "floor_id": "1F",
+      "floor_idx": 0,
+      "name": "仓库货架多遮挡",
+      "elevation_z": 0.0
+    }
+  ],
+  "zones": [
+    {
+      "id": "wh_floor",
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD",
+      "x": 1.0,
+      "y": 1.0,
+      "w": 34.0,
+      "h": 20.0,
+      "z_start": 0.0,
+      "z_end": 0.0,
+      "slope_axis": null,
+      "steps": 0,
+      "label": "仓库地面"
+    },
+    {
+      "id": "wh_charging",
+      "floor_idx": 0,
+      "terrain": "CHARGING_ZONE",
+      "x": 1.2,
+      "y": 1.2,
+      "w": 2.4,
+      "h": 3.0,
+      "z_start": 0.0,
+      "z_end": 0.0,
+      "slope_axis": null,
+      "steps": 0,
+      "label": "西南充电区"
+    }
+  ],
+  "portals": [],
+  "structures": [
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 5.0,
+      "y": 6.0,
+      "w": 15.0,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 2.4,
+      "blocks": true,
+      "label": "货架排（2.4 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 23.0,
+      "y": 6.0,
+      "w": 7.0,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 2.4,
+      "blocks": true,
+      "label": "货架排（2.4 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 5.0,
+      "y": 10.0,
+      "w": 15.0,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 2.4,
+      "blocks": true,
+      "label": "货架排（2.4 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 23.0,
+      "y": 10.0,
+      "w": 7.0,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 2.4,
+      "blocks": true,
+      "label": "货架排（2.4 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 5.0,
+      "y": 14.0,
+      "w": 15.0,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 2.4,
+      "blocks": true,
+      "label": "货架排（2.4 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 23.0,
+      "y": 14.0,
+      "w": 7.0,
+      "h": 1.2,
+      "z": 0.0,
+      "height_z": 2.4,
+      "blocks": true,
+      "label": "货架排（2.4 m）"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 0.7,
+      "y": 0.7,
+      "w": 34.6,
+      "h": 0.3,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "南外墙"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 0.7,
+      "y": 21.0,
+      "w": 34.6,
+      "h": 0.3,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "北外墙"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 0.7,
+      "y": 0.7,
+      "w": 0.3,
+      "h": 20.6,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "西外墙"
+    },
+    {
+      "type": "wall",
+      "floor_idx": 0,
+      "x": 35.0,
+      "y": 0.7,
+      "w": 0.3,
+      "h": 20.6,
+      "z": 0.0,
+      "height_z": 3.0,
+      "blocks": true,
+      "label": "东外墙"
+    }
+  ],
+  "spawns": {
+    "ugv_01": {
+      "x": 5.0,
+      "y": 3.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    },
+    "ugv_02": {
+      "x": 8.5,
+      "y": 3.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    },
+    "dog_01": {
+      "x": 12.0,
+      "y": 3.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    }
+  },
+  "charging_points": [
+    {
+      "id": "CHG_WH",
+      "name": "西南充电位",
+      "x": 2.4,
+      "y": 2.7,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0
+    }
+  ],
+  "preset_obstacle": {
+    "id": "OBS_WH",
+    "name": "南侧临时箱",
+    "x": 24.0,
+    "y": 3.0,
+    "w": 1.2,
+    "h": 0.8,
+    "z": 0.0,
+    "floor_idx": 0
+  },
+  "waypoints": [
+    {
+      "point_id": "P01",
+      "name": "南侧起点",
+      "x": 5.0,
+      "y": 3.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P02",
+      "name": "南侧对测点",
+      "x": 8.0,
+      "y": 3.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P03",
+      "name": "横向通道",
+      "x": 21.5,
+      "y": 8.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P04",
+      "name": "北侧对测点",
+      "x": 28.0,
+      "y": 16.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P05",
+      "name": "东侧集货区",
+      "x": 32.5,
+      "y": 11.0,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P06",
+      "name": "中巷西端",
+      "x": 8.0,
+      "y": 8.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    },
+    {
+      "point_id": "P07",
+      "name": "中巷东端",
+      "x": 18.0,
+      "y": 8.6,
+      "z": 0.0,
+      "yaw": 0.0,
+      "floor_idx": 0,
+      "terrain": "FLAT_ROAD"
+    }
+  ],
+  "templates": [
+    {
+      "template_id": "wh_ugv_aisle",
+      "name": "机器车：经横向通道至北侧",
+      "terminal_id": "ugv_01",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "P03",
+          "name": "横向通道",
+          "x": 21.5,
+          "y": 8.6,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        },
+        {
+          "point_id": "P04",
+          "name": "北侧对测点",
+          "x": 28.0,
+          "y": 16.6,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 3,
+          "action": {
+            "lift_height": 2.2
+          }
+        }
+      ]
+    },
+    {
+      "template_id": "wh_ugv02_south",
+      "name": "机器车02：南侧对测点停泊",
+      "terminal_id": "ugv_02",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "P02",
+          "name": "南侧对测点",
+          "x": 8.0,
+          "y": 3.6,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 3
+        }
+      ]
+    },
+    {
+      "template_id": "wh_dog_patrol",
+      "name": "机器狗：中巷巡检",
+      "terminal_id": "dog_01",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "P06",
+          "name": "中巷西端",
+          "x": 8.0,
+          "y": 8.6,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 1
+        },
+        {
+          "point_id": "P07",
+          "name": "中巷东端",
+          "x": 18.0,
+          "y": 8.6,
+          "z": 0.0,
+          "yaw": 0.0,
+          "floor_idx": 0,
+          "dwell_sec": 1
+        }
+      ]
+    }
+  ]
+}

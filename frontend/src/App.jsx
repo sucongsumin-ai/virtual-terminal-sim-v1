@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, createTelemetrySocket } from './api/client';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, createTelemetrySocket, setReplayReadonly } from './api/client';
 import TopBar from './components/TopBar';
 import ControlPanel from './components/ControlPanel';
 import LogDrawer from './components/LogDrawer';
 import RunHistory from './components/RunHistory';
 import SceneViewport from './scene3d/SceneViewport';
+import SnrChart from './components/SnrChart';
+import ReplayBar, { replaySnapshot } from './components/ReplayBar';
+import { decisionMarkers } from './components/DecisionTimeline';
 
 const MAX_LOGS = 200;
 const UI_THROTTLE_MS = 180;
@@ -27,6 +30,9 @@ function getDiscreteKey(msg, obstacleKey) {
     msg.collection ? `${msg.collection.run_id}:${msg.collection.phase}` : '',
     msg.dual_align_demo ? `${msg.dual_align_demo.demo_id}:${msg.dual_align_demo.phase}` : '',
     msg.link_compare ? `${msg.link_compare.compare_id}:${msg.link_compare.phase}` : '',
+    msg.experiment ? `${msg.experiment.experiment_id}:${msg.experiment.phase}:${msg.experiment.completed}` : '',
+    msg.auto_mast ? `${msg.auto_mast.mode}:${msg.auto_mast.phase}:${msg.auto_mast.episode_count}:${msg.auto_mast.position_selection?.status || ''}:${msg.auto_mast.position_selection?.selected?.x ?? ''},${msg.auto_mast.position_selection?.selected?.y ?? ''}` : '',
+    msg.alignment_mode || '',
   ].join('#');
 }
 
@@ -36,21 +42,42 @@ export default function App() {
   const [telemetry, setTelemetry] = useState(null);
   const [coopState, setCoopState] = useState(null);
   const [alignment, setAlignment] = useState(null);
+  // 第 4 步：link_state 为实时展示统一链路源（任何模式都有，与控制器同源）；
+  // alignment 保留 pair_alignment 语义（仅双车对齐模式）。
+  const [linkState, setLinkState] = useState(null);
+  const [alignmentMode, setAlignmentMode] = useState('off');
+  const [selectedEventId, setSelectedEventId] = useState(null);
   const [collection, setCollection] = useState(null);
   const [dualAlignDemo, setDualAlignDemo] = useState(null);
   const [linkCompare, setLinkCompare] = useState(null);
+  const [experiment, setExperiment] = useState(null);
+  const [autoMast, setAutoMast] = useState(null);
+  // 第 5 步覆盖热力图（后端网格，前端只着色）+ 选点开关。
+  const [heatmapVisible, setHeatmapVisible] = useState(false);
+  const [heatmapData, setHeatmapData] = useState(null);
+  const [heatmapLoading, setHeatmapLoading] = useState(false);
+  const [positionSelectionEnabled, setPositionSelectionEnabled] = useState(true);
+  const [linkParamsStatus, setLinkParamsStatus] = useState(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // 第 7 步历史回放：replay 非空即历史模式（只读），与实时明确区分；
+  // 退出后恢复实时遥测与实时场景。回放不发控制命令（api 层拦截 POST）。
+  const [replay, setReplay] = useState(null); // {data, t, playing, speed}
+  const replayRef = useRef(null);
+  // 注意：不能在 render 期无条件同步 replayRef——进入回放加载场景时
+  // replay 状态尚为 null，会把隔离占位覆盖掉，实时帧随即切回实时场景。
+  useEffect(() => { if (replay) replayRef.current = replay; }, [replay]);
+  const liveSceneIdRef = useRef(null);
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
   // 双时钟 + 电量档位（方案 §2.4）：遥测同时标仿真时间/墙钟时间与档位。
   const [simClock, setSimClock] = useState({ sim_time_s: 0, wall_time_s: 0, battery_profile: 'demo' });
 
-  // 默认视角 OBSERVE（跟随 ugv_01）：默认 3D 下终端太小看不清，
-  // OBSERVE 已验证够大够清晰；只改默认值，不改视角逻辑。
-  const [viewMode, setViewModeRaw] = useState('OBSERVE');
+  // 第 4 步默认通信观察视角：双车、天线、障碍物、射线同框，
+  // 打开即可用于实验与演示；跟随/全景/2D 仍可切换。
+  const [viewMode, setViewModeRaw] = useState('COMM');
   const setViewMode = useCallback((mode) => {
-    const safeMode = mode === '2D' || mode === 'OBSERVE' ? mode : '3D';
+    const safeMode = ['2D', 'OBSERVE', 'COMM'].includes(mode) ? mode : '3D';
     setViewModeRaw(safeMode);
     return safeMode;
   }, []);
@@ -65,7 +92,7 @@ export default function App() {
 
   const seenEventIdsRef = useRef(new Set());
   const currentSceneIdRef = useRef(null);
-  const viewModeRef = useRef('OBSERVE');
+  const viewModeRef = useRef('COMM');
   const bannerTimerRef = useRef(null);
   const liveTelemetryRef = useRef({
     terminals: null,
@@ -86,6 +113,13 @@ export default function App() {
     return () => {
       telemetryListenersRef.current.delete(listener);
     };
+  }, []);
+
+  const pushReplaySnapshot = useCallback((data, t) => {
+    const snap = replaySnapshot(data, t);
+    if (!snap) return;
+    liveTelemetryRef.current = snap;
+    for (const listener of telemetryListenersRef.current) listener(snap);
   }, []);
 
   const showBanner = useCallback((message, type = 'error') => {
@@ -131,9 +165,14 @@ export default function App() {
       setTelemetry(msg.terminals);
       if (msg.coop_state) setCoopState(msg.coop_state);
       setAlignment(msg.pair_alignment ?? null);
+      setLinkState(msg.link_state ?? msg.pair_alignment ?? null);
+      setAlignmentMode(msg.alignment_mode ?? 'off');
       setCollection(msg.collection ?? null);
       setDualAlignDemo(msg.dual_align_demo ?? null);
       setLinkCompare(msg.link_compare ?? null);
+      setExperiment(msg.experiment ?? null);
+      setAutoMast(msg.auto_mast ?? null);
+      setLinkParamsStatus(msg.link_params_status ?? null);
       if (obstacleKey !== lastObstacleKeyRef.current) {
         lastObstacleKeyRef.current = obstacleKey;
         setObstacles(msg.obstacles || []);
@@ -151,6 +190,9 @@ export default function App() {
         terminals: msg.terminals,
         coopState: msg.coop_state || null,
         alignment: msg.pair_alignment ?? null,
+        linkState: msg.link_state ?? msg.pair_alignment ?? null,
+        simTimeS: msg.sim_time_s ?? null,
+        autoMast: msg.auto_mast ?? null,
         serverMonoMs: msg.server_mono_ms ?? null,
         receivedAt: performance.now(),
       };
@@ -183,6 +225,8 @@ export default function App() {
       (msg) => {
         if (!mounted) return;
         if (msg.type === 'telemetry') {
+          if (msg.scene_id) liveSceneIdRef.current = msg.scene_id;
+          if (replayRef.current) return; // 历史回放隔离：实时遥测不进沙盘/面板
           pushLiveSnapshot(msg);
           const hasEvents = Boolean(msg.events?.length);
           if (hasEvents) appendEvents(msg.events);
@@ -363,6 +407,8 @@ export default function App() {
     try {
       const result = await api.setAlignment(enabled ? 'ugv_pair_auto' : 'off');
       setAlignment(result.pair_alignment);
+      setAlignmentMode(result.alignment_mode);
+      if (result.link_state) setLinkState(result.link_state);
     } catch (err) {
       showBanner(err.message, 'error');
     }
@@ -393,6 +439,60 @@ export default function App() {
       showBanner(err.message);
     }
   };
+
+  const handleAutoMastMode = async (mode, config = undefined) => {
+    try {
+      const result = await api.setAutoMastMode(mode, config ?? {
+        position_selection_enabled: positionSelectionEnabled ? 1 : 0,
+      });
+      setAutoMast(result);
+    } catch (err) {
+      showBanner(err.message);
+    }
+  };
+
+  const heatmapInFlightRef = useRef(false);
+  const heatmapDataRef = useRef(null);
+  heatmapDataRef.current = heatmapData;
+  const refreshHeatmap = useCallback(async () => {
+    if (heatmapInFlightRef.current) return;
+    heatmapInFlightRef.current = true;
+    setHeatmapLoading(true);
+    try {
+      setHeatmapData(await api.getHeatmap(1.0, 2.2));
+    } catch (err) {
+      // 已有旧网格时保留展示（面板标注其仿真时间），不弹横幅打断演示。
+      if (!heatmapDataRef.current) showBanner(`热力图加载失败: ${err.message}`);
+    } finally {
+      heatmapInFlightRef.current = false;
+      setHeatmapLoading(false);
+    }
+  }, [showBanner]);
+
+  const handleToggleHeatmap = async (visible) => {
+    setHeatmapVisible(visible);
+    if (visible) await refreshHeatmap();
+  };
+
+  // 选点联动：进入选点展示阶段时自动打开并刷新一次热力图（与候选同框；
+  // 后续移动/复测阶段沿用同一网格，不重复请求）。
+  const autoMastPhase = autoMast?.phase;
+  const autoMastEpisode = autoMast?.episode_count;
+  useEffect(() => {
+    if (autoMastPhase === 'POSITION_SELECTION') {
+      setHeatmapVisible(true);
+      refreshHeatmap();
+    }
+  }, [autoMastPhase, autoMastEpisode, refreshHeatmap]);
+
+  // 场景切换后旧热力图作废；开关开着则按新场景刷新。
+  const heatmapSceneId = heatmapData?.scene_id;
+  useEffect(() => {
+    if (heatmapVisible && sceneData?.scene_id
+      && heatmapSceneId !== sceneData.scene_id) {
+      refreshHeatmap();
+    }
+  }, [heatmapVisible, sceneData?.scene_id, heatmapSceneId, refreshHeatmap]);
 
   const handleControlGimbal = async (terminalId, payload) => {
     try {
@@ -437,6 +537,119 @@ export default function App() {
     }
   };
 
+  const startReplay = useCallback(async (runId) => {
+    try {
+      const data = await api.getReplay(runId);
+      if (!data.available) {
+        showBanner(`该记录无法回放：${(data.missing || []).join('；') || '无回放数据'}`, 'warn');
+        return;
+      }
+      setHistoryOpen(false);
+      // 先占位隔离实时遥测，避免加载回放场景期间实时帧把沙盘切回实时场景。
+      replayRef.current = { data, t: data.sim_start_s ?? 0, playing: false, speed: 1 };
+      if (data.scene !== currentSceneIdRef.current) {
+        await loadSceneJson(data.scene); // 仅前端展示场景，不切换实时仿真场景
+      }
+      setReplayReadonly(true);
+      const initial = { data, t: data.sim_start_s ?? 0, playing: false, speed: 1 };
+      setReplay(initial);
+      pushReplaySnapshot(data, initial.t);
+      showBanner(`历史回放（只读）：run ${String(runId).slice(0, 8)}…，不发控制命令`, 'warn');
+    } catch (err) {
+      replayRef.current = null;
+      showBanner(`回放加载失败: ${err.message}`);
+    }
+  }, [loadSceneJson, pushReplaySnapshot, showBanner]);
+
+  const exitReplay = useCallback(async () => {
+    replayRef.current = null;
+    setReplay(null);
+    setReplayReadonly(false);
+    const liveScene = liveSceneIdRef.current;
+    if (liveScene && liveScene !== currentSceneIdRef.current) {
+      await loadSceneJson(liveScene).catch(() => {});
+    }
+    try {
+      const state = await api.getState();
+      liveTelemetryRef.current = {
+        terminals: state.terminals, coopState: state.coop_state || null,
+        alignment: state.pair_alignment ?? null,
+        linkState: state.link_state ?? state.pair_alignment ?? null,
+        simTimeS: state.sim_time_s ?? null, autoMast: state.auto_mast ?? null,
+        serverMonoMs: performance.now(), receivedAt: performance.now(),
+      };
+      for (const listener of telemetryListenersRef.current) {
+        listener(liveTelemetryRef.current);
+      }
+      setTelemetry(state.terminals);
+      setLinkState(state.link_state ?? state.pair_alignment ?? null);
+      setAutoMast(state.auto_mast ?? null);
+      setSimClock({ sim_time_s: state.sim_time_s ?? 0,
+        wall_time_s: state.wall_time_s ?? 0,
+        battery_profile: state.battery_profile ?? 'demo' });
+    } catch (err) {
+      showBanner(`退出回放后实时状态刷新失败: ${err.message}`);
+    }
+  }, [loadSceneJson, showBanner]);
+
+  // 回放播放时钟：按倍速推进仿真时间，帧快照同步沙盘/曲线/面板。
+  useEffect(() => {
+    if (!replay?.playing) return undefined;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now) => {
+      raf = requestAnimationFrame(tick);
+      const dt = Math.max(0, Math.min(0.1, (now - last) / 1000)); // 切后台/卡顿不跳帧、不倒退
+      last = now;
+      const cur = replayRef.current;
+      if (!cur?.playing) return;
+      const end = cur.data.sim_end_s ?? cur.t;
+      const nextT = Math.min(end, cur.t + dt * cur.speed);
+      const next = { ...cur, t: nextT, playing: nextT < end };
+      replayRef.current = next;
+      setReplay(next);
+      pushReplaySnapshot(cur.data, nextT);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [replay?.playing, pushReplaySnapshot]);
+
+  useEffect(() => {
+    if (replay?.data) pushReplaySnapshot(replay.data, replay.t);
+    // 仅进入回放时补推首帧（曲线重挂载后需要起点）；播放/拖动另行推送。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replay?.data?.run_id]);
+
+  const seekReplay = useCallback((t) => {
+    const cur = replayRef.current;
+    if (!cur) return;
+    const next = { ...cur, t };
+    replayRef.current = next;
+    setReplay(next);
+    pushReplaySnapshot(cur.data, t);
+  }, [pushReplaySnapshot]);
+
+  // 回放派生展示：车位/杆高/SNR/LoS/决策事件按仿真时间同步。
+  const replaySnap = replay ? replaySnapshot(replay.data, replay.t) : null;
+  const replayLogs = replay
+    ? (replay.data.decision_events || [])
+      .filter((e) => e.sim_time_s != null && e.sim_time_s <= replay.t)
+      .map((e) => ({ event_id: e.event_id, event_type: e.event_type,
+        sim_time_s: e.sim_time_s, summary: e.message, category: 'REPLAY' }))
+    : null;
+
+  const markers = useMemo(
+    () => decisionMarkers(replayLogs || logs),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [logs, replay?.t, replay?.data?.run_id]);
+  const chartThresholds = useMemo(() => ({
+    trigger: autoMast?.config?.trigger_snr_db,
+    recovery: autoMast?.config?.recovery_snr_db,
+    target: autoMast?.config?.target_snr_db,
+    gradeGood: linkState?.grade_snr_good_db,
+    gradeFair: linkState?.grade_snr_fair_db,
+  }), [autoMast, linkState]);
+
   return (
     <div className="app-shell">
       <TopBar
@@ -444,7 +657,7 @@ export default function App() {
         currentSceneId={sceneData?.scene_id}
         viewMode={viewMode}
         speedMultiplier={speedMultiplier}
-        simClock={simClock}
+        simClock={replay ? { ...simClock, sim_time_s: replay.t, replay: true } : simClock}
         onBatteryProfileChange={handleBatteryProfileChange}
         wsConnected={wsConnected}
         onSceneSwitch={handleSceneSwitch}
@@ -454,6 +667,7 @@ export default function App() {
       />
 
       <div className="main-workspace">
+        <div className="stage-column">
         {banner && (
           <div className={`alert-banner ${banner.type === 'warn' ? 'warn' : ''}`}>
             <span>{banner.message}</span>
@@ -477,18 +691,86 @@ export default function App() {
           focusRequest={focusRequest}
           onMapClick={handleMapClick}
           onFloorChange={setActiveFloor}
+          heatmapData={heatmapData}
+          heatmapVisible={heatmapVisible}
+          candidatePoints={autoMast?.position_selection?.top_candidates || null}
+          selectedCandidate={autoMast?.position_selection?.selected || null}
         />
+        {replay && (
+          <ReplayBar
+            data={replay.data} t={replay.t} playing={replay.playing}
+            speed={replay.speed}
+            onPlayPause={() => {
+              // 同步更新 ref：播放 tick 读 ref，仅 setReplay 会与 tick 竞态。
+              const cur = replayRef.current;
+              if (!cur) return;
+              const next = {
+                ...cur,
+                playing: !cur.playing,
+                t: !cur.playing && cur.t >= (cur.data.sim_end_s ?? cur.t)
+                  ? (cur.data.sim_start_s ?? 0) : cur.t,
+              };
+              replayRef.current = next;
+              setReplay(next);
+            }}
+            onSeek={seekReplay}
+            onSpeed={(speed) => {
+              const cur = replayRef.current;
+              if (!cur) return;
+              const next = { ...cur, speed };
+              replayRef.current = next;
+              setReplay(next);
+            }}
+            onExit={exitReplay}
+          />
+        )}
+        <SnrChart
+          key={replay ? `replay-${replay.data.run_id}` : 'live'}
+          subscribeTelemetry={subscribeTelemetry}
+          thresholds={chartThresholds}
+          markers={markers}
+          selectedEventId={selectedEventId}
+          onSelectEvent={setSelectedEventId}
+          sceneId={sceneData?.scene_id}
+          replayData={replay?.data || null}
+          replayT={replay?.t ?? null}
+        />
+        </div>
 
         <ControlPanel
           sceneData={sceneData}
-          telemetry={telemetry}
+          replayActive={Boolean(replay)}
+          telemetry={replaySnap ? replaySnap.terminals : telemetry}
           coopState={coopState}
-          alignment={alignment}
+          alignment={replaySnap ? replaySnap.linkState : linkState}
+          alignmentMode={alignmentMode}
+          logs={replayLogs || logs}
+          selectedEventId={selectedEventId}
+          onSelectEvent={setSelectedEventId}
           onToggleAlignment={handleAlignmentToggle}
           collection={collection}
           dualAlignDemo={dualAlignDemo}
           linkCompare={linkCompare}
+          experiment={experiment}
+          onExperimentUpdate={setExperiment}
           onLinkCompare={handleLinkCompare}
+          autoMast={replaySnap && replaySnap.autoMast
+            ? { ...autoMast, mode: replaySnap.autoMast.mode,
+                phase: replaySnap.autoMast.phase,
+                phase_label: replaySnap.autoMast.phase,
+                message: replaySnap.autoMast.message,
+                quality_margins: null, latest_episode: null,
+                position_selection: null }
+            : autoMast}
+          linkParamsStatus={linkParamsStatus}
+          onAutoMastMode={handleAutoMastMode}
+          heatmapVisible={heatmapVisible}
+          heatmapData={heatmapData}
+          heatmapLoading={heatmapLoading}
+          onToggleHeatmap={handleToggleHeatmap}
+          onRefreshHeatmap={refreshHeatmap}
+          positionSelectionEnabled={positionSelectionEnabled}
+          onPositionSelectionEnabled={setPositionSelectionEnabled}
           speedMultiplier={speedMultiplier}
           onDualAlignDemo={handleDualAlignDemo}
           onCollectionUpdate={setCollection}
@@ -497,6 +779,7 @@ export default function App() {
             const state = await api.getState();
             setCollection(state.collection ?? null);
             setLinkCompare(state.link_compare ?? null);
+            setAutoMast(state.auto_mast ?? null);
             if (state.scene_id !== sceneData?.scene_id) await loadSceneJson(state.scene_id);
           }}
           onOpenHistory={() => setHistoryOpen(true)}
@@ -528,7 +811,7 @@ export default function App() {
       </div>
 
       <LogDrawer logs={logs} onClear={handleClearLogs} />
-      {historyOpen && <RunHistory scenes={scenes} onClose={() => setHistoryOpen(false)} />}
+      {historyOpen && <RunHistory scenes={scenes} onClose={() => setHistoryOpen(false)} onReplay={startReplay} />}
     </div>
   );
 }

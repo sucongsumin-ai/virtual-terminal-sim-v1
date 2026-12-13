@@ -209,6 +209,9 @@ class TerminalTelemetry(BaseModel):
 class SimEvent(BaseModel):
     event_id: str
     timestamp_ms: int
+    # 第 4 步：事件仿真时间（秒），与曲线/沙盘/时间轴统一时间轴；
+    # timestamp_ms 墙钟保留给调试日志。旧消费者忽略新字段不受影响。
+    sim_time_s: float = 0.0
     category: str  # API_IN | API_OUT | STATE_CHANGE | ALERT | SCENE
     event_type: str
     terminal_id: Optional[str] = None

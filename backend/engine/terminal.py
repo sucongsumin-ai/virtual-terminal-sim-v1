@@ -98,6 +98,10 @@ class VirtualTerminal:
         self.last_execution = None
 
         # Path & motion
+        # 通信感知选点 detour（第 5 步）：沿选点路径移动但不消费原航点，
+        # 到达后保持暂停等待复测；人工干预/取消/新任务时清除。
+        self._detour_active: bool = False
+        self.detour_arrived: bool = False
         self.traffic = None
         self.traffic_order = 0
         self.traffic_wait = self.traffic_retry = self.traffic_clear_distance = 0.0
@@ -115,6 +119,10 @@ class VirtualTerminal:
         # UGV specific actuators (dual-axis gimbal with realistic angular rate limits)
         self.lift_height: float = 0.8
         self.target_lift_height: float = 0.8
+        # 高杆行驶豁免：默认 False，行为与原先一致（移动前必须降杆）。
+        # 仅通信感知自动恢复控制器在升杆恢复成功后置位，使车辆保持高杆
+        # 继续原任务；cancel/reset/新任务/返航充电时清除。
+        self.allow_high_mast_travel: bool = False
         self.gimbal_yaw: float = 0.0
         self.target_gimbal_yaw: float = 0.0
         self.gimbal_pitch: float = 0.0
@@ -164,8 +172,11 @@ class VirtualTerminal:
         self.alert = None
         self._suspended_task = None
         self._clear_task_runtime()
+        self._detour_active = False
+        self.detour_arrived = False
         self.lift_height = 0.8
         self.target_lift_height = 0.8
+        self.allow_high_mast_travel = False
         self.gimbal_yaw = 0.0
         self.target_gimbal_yaw = 0.0
         self.gimbal_pitch = 0.0
@@ -201,6 +212,11 @@ class VirtualTerminal:
                        f"{self.terminal_id} 急停已清除", {"estop": False})
 
     def _clear_task_runtime(self) -> None:
+        # 任务运行态清除（结束/取消/新任务/返航/急停/复位）即清除高杆行驶
+        # 许可：许可只属于恢复成功后的当前任务，不跨任务继承。
+        self.allow_high_mast_travel = False
+        self._detour_active = False
+        self.detour_arrived = False
         if self.task_id:
             self.last_execution = (self.task_id, self.execution_snapshot())
         self._execution_s = self._distance_m = self._dwell_s = 0.0
@@ -348,7 +364,8 @@ class VirtualTerminal:
         self._total_steps = len(resolved_wps) * self.total_loops + (1 if self.return_to_base else 0)
         self._completed_steps = 0
 
-        # Prepare actuators for travel
+        # Prepare actuators for travel（新任务不继承高杆行驶豁免）
+        self.allow_high_mast_travel = False
         self.target_lift_height = 0.8
         self.target_gimbal_yaw = 0.0
         self._follow_path(first_path, depart=True)
@@ -418,6 +435,7 @@ class VirtualTerminal:
             )
         ]
         self._total_steps = 1
+        self.allow_high_mast_travel = False
         self.target_lift_height = 0.8
         self.target_gimbal_yaw = 0.0
         self._follow_path(path, depart=True)
@@ -443,6 +461,7 @@ class VirtualTerminal:
             return False
         self._returning_to_spawn = True
         self._follow_path(path)
+        self.allow_high_mast_travel = False
         self.target_lift_height = 0.8
         self._set_state(TaskState.RETURNING, "任务结束返航待命位")
         return True
@@ -459,9 +478,68 @@ class VirtualTerminal:
             self._paused_from_state = None
             self._set_state(target, "恢复执行")
 
+    def start_detour(self, path) -> None:
+        """选点移动：沿 path 行驶但不消费原航点，到达保持暂停复测。"""
+        self._detour_active = True
+        self.detour_arrived = False
+        self.speed_mps = 0.0
+        self._follow_path(path, depart=True)
+        self._set_state(TaskState.MOVING, "通信感知选点移动")
+
+    def abort_detour(self, scene, obstacles, resume_state=None) -> bool:
+        """人工干预/失败时中止选点移动：路径重规划回原航点并保持暂停。
+
+        人工恢复时驶向原航点（或恢复驻留），不误消费航点、不自动继续。
+        无 detour 时返回 False 且不改任何状态。
+        """
+        if not self._detour_active and not self.detour_arrived:
+            return False
+        self._detour_active = False
+        self.detour_arrived = False
+        self.speed_mps = 0.0
+        if self.state == TaskState.ERROR:
+            return True
+        if self.task_id and self.current_wp_idx < len(self.waypoints):
+            wp = self.waypoints[self.current_wp_idx]
+            try:
+                path = self.parking_path(
+                    scene, (self.pose.x, self.pose.y, self.floor_idx),
+                    (wp.x, wp.y, wp.floor_idx or 0), obstacles)
+                self._follow_path(path)
+            except TerrainUnreachableError:
+                self.path, self.path_idx = [], 0
+        if self.state in (TaskState.MOVING, TaskState.RETURNING):
+            self._paused_from_state = resume_state or TaskState.MOVING
+            self._set_state(TaskState.PAUSED, "选点移动已中止，保持暂停")
+        elif self.state == TaskState.PAUSED and resume_state is not None:
+            self._paused_from_state = resume_state
+        return True
+
+    def resume_to_current_waypoint(self, scene, obstacles) -> bool:
+        """选点复测恢复后衔接原任务：从当前位置重规划到当前航点续行。
+
+        current_wp_idx/已完成步数不变（不重复航点采集）。
+        """
+        if not self.task_id or self.current_wp_idx >= len(self.waypoints):
+            return False
+        wp = self.waypoints[self.current_wp_idx]
+        try:
+            path = self.parking_path(
+                scene, (self.pose.x, self.pose.y, self.floor_idx),
+                (wp.x, wp.y, wp.floor_idx or 0), obstacles)
+        except TerrainUnreachableError:
+            return False
+        self._detour_active = False
+        self.detour_arrived = False
+        self._paused_from_state = None
+        self._follow_path(path, depart=True)
+        self._set_state(TaskState.MOVING, "选点恢复后继续原任务")
+        return True
+
     def cancel(self) -> None:
         self.speed_mps = 0.0
         self.alert = None
+        self.allow_high_mast_travel = False
         self.target_lift_height = 0.8
         self.target_gimbal_yaw = 0.0
         self.target_gimbal_pitch = 0.0
@@ -509,6 +587,7 @@ class VirtualTerminal:
         self.target_gimbal_pitch = p0
 
     def trigger_error(self, code: str, message: str) -> None:
+        self.allow_high_mast_travel = False
         self._obstacle_resume_state = None
         self.speed_mps = 0.0
         self.alert = AlertInfo(code=code, message=message, severity="ERROR")
@@ -698,8 +777,9 @@ class VirtualTerminal:
             return
 
         if self.state in (TaskState.MOVING, TaskState.RETURNING):
-            # Ensure UGV lowers lift before moving
-            if self.terminal_type == TerminalType.UGV and self.lift_height > MOVING_LIFT_MAX_M:
+            # Ensure UGV lowers lift before moving（自动恢复成功置位豁免时保持高杆行驶）
+            if (self.terminal_type == TerminalType.UGV and self.lift_height > MOVING_LIFT_MAX_M
+                    and not self.allow_high_mast_travel):
                 self.target_lift_height = 0.8
                 self.speed_mps = 0.0
                 return
@@ -847,6 +927,14 @@ class VirtualTerminal:
         self.speed_mps = 0.0
         self.path = []
         self.path_idx = 0
+
+        if self._detour_active:
+            # 选点到达：不消费原航点、不驻留，保持暂停等待控制器复测。
+            self._detour_active = False
+            self.detour_arrived = True
+            self._paused_from_state = TaskState.MOVING
+            self._set_state(TaskState.PAUSED, "已到达选点位置，复测中")
+            return
 
         if self._returning_to_charge:
             self._last_point_label = "充电位"
@@ -1059,6 +1147,8 @@ class VirtualTerminal:
         if self.terminal_type == TerminalType.UGV:
             extra = {
                 "lift_height": round(self.lift_height, 2),
+                "target_lift_height": round(self.target_lift_height, 2),
+                "allow_high_mast_travel": self.allow_high_mast_travel,
                 "gimbal_yaw": round(self.gimbal_yaw, 1),
                 "gimbal_pitch": round(self.gimbal_pitch, 1),
                 "align_state": self.align_state,

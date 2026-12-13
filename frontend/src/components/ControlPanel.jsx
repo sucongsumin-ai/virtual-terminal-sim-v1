@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { TERMINALS } from '../terminals';
 import { CollectionPanel, RUN_STATES } from './CollectionPanel';
+import DecisionTimeline from './DecisionTimeline';
+import ExperimentPanel from './ExperimentPanel';
 
 const STATE_LABELS = {
   IDLE: '待命中',
@@ -53,6 +55,17 @@ const TERRAIN_LABELS = {
   CHARGING_ZONE: '充电区',
 };
 
+const AUTO_MAST_MODES = [
+  ['off', '冻结脚本'],
+  ['monitor', '仅监测'],
+  ['auto', '自动恢复'],
+];
+
+// 链路预算只展示后端分解量，不在前端重复实现计算公式（第 8 步）。
+const fmtDb = (v) => (v == null ? '—' : `${Number(v).toFixed(2)} dB`);
+const fmtDbm = (v) => (v == null ? '—' : `${Number(v).toFixed(2)} dBm`);
+const fmtMbps = (v) => (v == null ? '—' : `${Number(v).toFixed(1)} Mbps`);
+
 const ALIGN_LABELS = {
   IDLE: '待命',
   ALIGNING: '正在对齐',
@@ -72,15 +85,32 @@ const DOG_TASKS = [
 ];
 
 export default function ControlPanel({
+  replayActive = false,
   sceneData,
   telemetry,
   coopState,
   alignment,
+  alignmentMode = 'off',
+  logs = [],
+  selectedEventId,
+  onSelectEvent,
   onToggleAlignment,
   collection,
   dualAlignDemo,
   linkCompare,
+  experiment,
+  onExperimentUpdate,
   onLinkCompare,
+  autoMast,
+  linkParamsStatus,
+  onAutoMastMode,
+  heatmapVisible = false,
+  heatmapData = null,
+  heatmapLoading = false,
+  onToggleHeatmap,
+  onRefreshHeatmap,
+  positionSelectionEnabled = true,
+  onPositionSelectionEnabled,
   speedMultiplier = 1,
   onDualAlignDemo,
   onCollectionUpdate,
@@ -110,7 +140,9 @@ export default function ControlPanel({
   onInjectLocLoss,
 }) {
   const isUgv = TERMINALS[selectedTerminal].isUgv;
-  const pairAuto = Boolean(alignment);
+  // alignment prop 现为 link_state（任何模式都有指标）；对齐开关状态看 alignmentMode。
+  const pairAuto = alignmentMode === 'ugv_pair_auto';
+  const gimbalLocked = pairAuto || (autoMast && autoMast.mode !== 'off');
   const collecting = collection && !['COMPLETED', 'CANCELLED', 'FAILED'].includes(collection.phase);
   const demoActive = ['DEPLOYING', 'MOVING', 'HOLDING'].includes(dualAlignDemo?.phase);
   const compareActive = ['PREPARING', 'LOW_RUN', 'HIGH_RUN'].includes(linkCompare?.phase);
@@ -138,6 +170,7 @@ export default function ControlPanel({
   const [manualLift, setManualLift] = useState(0.8);
   const [alignmentPending, setAlignmentPending] = useState(false);
   const [demoPending, setDemoPending] = useState(false);
+  const [autoMastPending, setAutoMastPending] = useState(false);
 
   const runDemoAction = async (demoId) => {
     setDemoPending(true);
@@ -485,11 +518,9 @@ export default function ControlPanel({
 
         <div className="panel-scroll-body" ref={panelBodyRef}>
           <div className="panel-stack" hidden={activeTab !== 'collect'}>
-            <CollectionPanel key={sceneData?.scene_id} scene={sceneData} collection={collection}
-              onUpdate={onCollectionUpdate} onResync={onCollectionResync} />
             <section className="step-block">
               <div className="step-head">
-                <span>双车天线对齐</span>
+                <span>通信指标 · ugv_01 ↔ ugv_02</span>
                 <button
                   role="switch"
                   aria-label="双车天线对齐"
@@ -503,17 +534,44 @@ export default function ControlPanel({
                     finally { setAlignmentPending(false); }
                   }}
                 >
-                  {pairAuto ? '自动' : '关闭'}
+                  {pairAuto ? '天线自动对齐' : '天线手动'}
                 </button>
               </div>
               {alignment && (
+                <div className="link-hero">
+                  <div className="link-hero-snr">
+                    <span className="link-hero-value">{alignment.snr_db?.toFixed(2)}</span>
+                    <span className="link-hero-unit">dB {replayActive ? '历史回放 SNR' : '当前实时 SNR'}</span>
+                    <span className={`grade-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : 'poor'}`}>{alignment.link_grade}</span>
+                  </div>
+                  <div className="link-hero-meta">
+                    <span className={alignment.los_status === 'NLoS' ? 'los-nlos' : 'los-los'}>
+                      {alignment.los_status === 'NLoS' ? `NLoS · 遮挡 ${alignment.blocked_walls} 堵` : 'LoS · 无遮挡'}
+                    </span>
+                    <span>杆高 {alignment.ugv_01_mast_m?.toFixed(2)} / {alignment.ugv_02_mast_m?.toFixed(2)} m</span>
+                  </div>
+                  {!alignment.is_aligned && (
+                    <div className="link-hero-note">天线未对准，SNR 含对准损耗；开启自动对齐或自动恢复后再判定遮挡。</div>
+                  )}
+                  {alignment.blockers?.length > 0 && (
+                    <ul className="blocker-list">
+                      {alignment.blockers.map((b) => (
+                        <li key={b.blocker_id}>
+                          <i />{b.label} · 交点 ({b.x.toFixed(1)}, {b.y.toFixed(1)}, 高 {b.z.toFixed(2)} m) · 顶高 {b.top_z.toFixed(2)} m
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {alignment && (
+                <details className="link-details">
+                  <summary>链路细节（距离 / 路损 / 角误差 / 速率）</summary>
                 <div className="kv-grid">
                   <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
                   <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
-                  <div className="kv-item"><span className="kv-label">路损</span><span className="kv-val">{alignment.path_loss_db == null ? '—' : `${alignment.path_loss_db.toFixed(1)} dB`}</span></div>
-                  <div className="kv-item"><span className="kv-label">SNR</span><span className="kv-val">{alignment.snr_db == null ? '—' : `${alignment.snr_db.toFixed(1)} dB`}</span></div>
-                  <div className="kv-item"><span className="kv-label">穿墙数</span><span className="kv-val">{alignment.blocked_walls == null ? '—' : `${alignment.blocked_walls} 堵`}</span></div>
-                  <div className="kv-item"><span className="kv-label">链路等级</span><span className={`state-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : alignment.link_grade === '差' ? 'poor' : 'na'}`}>{alignment.link_grade || '—'}</span></div>
+                  <div className="kv-item"><span className="kv-label">总路损</span><span className="kv-val">{alignment.path_loss_db == null ? '—' : `${alignment.path_loss_db.toFixed(1)} dB`}</span></div>
+                  <div className="kv-item"><span className="kv-label">质量等级</span><span className={`state-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : alignment.link_grade === '差' ? 'poor' : 'na'}`}>{alignment.link_grade || '—'}</span></div>
                   {['ugv_01','ugv_02'].map((id) => (
                     <div className="kv-item" key={id}>
                       <span className="kv-label">{id} 角误差</span>
@@ -521,26 +579,163 @@ export default function ControlPanel({
                     </div>
                   ))}
                 </div>
+                <small className="muted" style={{ display: 'block' }}>速率 {fmtMbps(alignment.rate_mbps)}（理论上限{alignment.rate_capped ? '，已撞模型封顶，看 SNR' : ''}）</small>
+                </details>
               )}
-              {alignment && (
-                <small className="muted" style={{ display: 'block' }}>可达速率 {alignment.rate_mbps == null ? '—' : `${alignment.rate_mbps.toFixed(0)} Mbps`}（理论上限）· 速率已封顶，看 SNR{alignment.shannon_uncapped_mbps == null ? '' : ` · 香农理论值（未封顶）${alignment.shannon_uncapped_mbps.toFixed(0)} Mbps`}</small>
+              {alignment && alignment.path_loss_fs_db != null && (
+                <details className="link-budget">
+                  <summary>链路预算与参数（后端计算 · {alignment.parameter_source_label || '模型假设·未核实'}）</summary>
+                  <div className="kv-grid">
+                    <div className="kv-item"><span className="kv-label">发射功率</span><span className="kv-val">{fmtDbm(alignment.tx_power_dbm)}</span></div>
+                    <div className="kv-item"><span className="kv-label">发射天线增益（模型假设）</span><span className="kv-val">{alignment.tx_gain_dbi == null ? '—' : `${alignment.tx_gain_dbi} dBi`}</span></div>
+                    <div className="kv-item"><span className="kv-label">接收天线增益（模型假设）</span><span className="kv-val">{alignment.rx_gain_dbi == null ? '—' : `${alignment.rx_gain_dbi} dBi`}</span></div>
+                    <div className="kv-item"><span className="kv-label">自由空间损耗</span><span className="kv-val">{fmtDb(alignment.path_loss_fs_db)}</span></div>
+                    <div className="kv-item"><span className="kv-label">双侧对准损耗（ugv_01 / ugv_02）</span><span className="kv-val">{fmtDb(alignment.align_loss_a_db)} / {fmtDb(alignment.align_loss_b_db)}（合计 {fmtDb(alignment.align_loss_total_db)}）</span></div>
+                    <div className="kv-item"><span className="kv-label">遮挡附加损耗</span><span className="kv-val">{fmtDb(alignment.nlos_loss_db)}</span></div>
+                    <div className="kv-item"><span className="kv-label">总路损</span><span className="kv-val">{fmtDb(alignment.path_loss_db)}</span></div>
+                    <div className="kv-item"><span className="kv-label">接收功率</span><span className="kv-val">{fmtDbm(alignment.rx_power_dbm)}</span></div>
+                    <div className="kv-item"><span className="kv-label">噪声功率</span><span className="kv-val">{fmtDbm(alignment.noise_dbm)}</span></div>
+                    <div className="kv-item"><span className="kv-label">SNR</span><span className="kv-val">{fmtDb(alignment.snr_db)}</span></div>
+                    <div className="kv-item"><span className="kv-label">通信质量等级（展示分级）</span><span className="kv-val">{alignment.link_grade || '—'}（优 ≥{alignment.grade_snr_good_db} / 中 {alignment.grade_snr_fair_db}–{alignment.grade_snr_good_db} / 差 &lt;{alignment.grade_snr_fair_db} dB）</span></div>
+                    <div className="kv-item"><span className="kv-label">到“优”下限裕量（等级裕量）</span><span className="kv-val">{fmtDb(alignment.link_margin_grade_db)}</span></div>
+                    <div className="kv-item"><span className="kv-label">理论容量（香农未封顶）</span><span className="kv-val">{fmtMbps(alignment.theoretical_capacity_mbps)}</span></div>
+                    <div className="kv-item"><span className="kv-label">封顶状态</span><span className="kv-val">{alignment.rate_capped ? `已封顶 ${fmtMbps(alignment.rate_cap_mbps)}（仅模型封顶）` : `未封顶（上限 ${fmtMbps(alignment.rate_cap_mbps)}）`}</span></div>
+                  </div>
+                  <small className="muted" style={{ display: 'block' }}>
+                    分解恒等式：总路损 = 自由空间损耗 + 双侧对准损耗 + 遮挡附加损耗；接收功率与 SNR 由后端预算链输出。
+                    天线增益与采集器射频增益（占位，不驱动链路模型）是不同参数。
+                  </small>
+                  {linkParamsStatus && (
+                    <small className="muted" style={{ display: 'block' }}>
+                      参数源：{linkParamsStatus.effective_source}；{linkParamsStatus.source_summary}
+                      {linkParamsStatus.params_stale ? '；警告：参数文件已改但后端未重启（params_stale），当前计算仍用已加载参数' : ''}
+                      {linkParamsStatus.has_parameter_drift ? `；参数漂移/同名标记 ${linkParamsStatus.drift_warning_count} 项（见运行记录参数快照）` : ''}
+                    </small>
+                  )}
+                </details>
               )}
-              {alignment && (
-                <small className="muted" style={{ display: 'block' }}>图例：绿波束 = 已对齐 LoS · 红虚线 = 被挡住 NLoS · 等级色块按 SNR：优绿 / 中黄 / 差红</small>
-              )}
-              {alignment && (
+              {pairAuto && alignment && (
                 <div className="align-duration" role="status">
                   {alignment.is_aligned && alignment.last_align_duration_s != null
-                    ? `本次对准耗时 ${alignment.last_align_duration_s.toFixed(1)} s（${alignment.last_align_includes_mast ? '含升杆' : '纯转云台'}）${speedMultiplier !== 1 ? '（仿真秒）' : ''}`
-                    : '对准中…'}
+                    ? `本次对准耗时 ${alignment.last_align_duration_s.toFixed(1)} s（${alignment.last_align_includes_mast ? '含升杆' : '纯转云台'}）`
+                    : '天线对齐中…'}
                 </div>
               )}
-              {alignment && (
-                <small className="muted">参数为假设值（见 link_config.json）；等级按 SNR：优 ≥60、中 40–60、差 &lt;40 dB；耗时为仿真时间，1× = 墙上时间。</small>
+            </section>
+            <DecisionTimeline
+              logs={logs}
+              autoMast={autoMast}
+              selectedEventId={selectedEventId}
+              onSelectEvent={onSelectEvent}
+            />
+            <section className="step-block" aria-label="自主单端升杆恢复">
+              <div className="step-head"><span>自主单端升杆恢复 · ugv_01</span></div>
+              <small className="muted">SNR 低于触发门限持续 1 s → 停车复测 → 升杆 2.2 m → 验证恢复 → 保持高杆续行。门限为演示质量门限（非真实中断）；100 Mbps 仅模型封顶。</small>
+              <div className="btn-grid" role="group" aria-label="自动升杆模式">
+                {AUTO_MAST_MODES.map(([mode, label]) => (
+                  <button key={mode} type="button"
+                    className={(autoMast?.mode || 'off') === mode ? 'active' : ''}
+                    aria-pressed={(autoMast?.mode || 'off') === mode}
+                    disabled={autoMastPending}
+                    onClick={async () => {
+                      setAutoMastPending(true);
+                      try { await onAutoMastMode(mode); }
+                      finally { setAutoMastPending(false); }
+                    }}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {autoMast?.quality_margins && (
+                <small className="muted" style={{ display: 'block' }}>
+                  演示质量门限（相对门限，非真实中断）：目标 {autoMast.quality_margins.target_snr_db} dB / 触发 &lt;{autoMast.quality_margins.trigger_snr_db} dB 持续 {autoMast.quality_margins.trigger_hold_s} s / 恢复 &gt;{autoMast.quality_margins.recovery_snr_db} dB 持续 {autoMast.quality_margins.recovery_hold_s} s
+                  {autoMast.quality_margins.margin_to_target_db != null
+                    ? `；目标质量裕量 ${fmtDb(autoMast.quality_margins.margin_to_target_db)}（与通信质量等级裕量分离）`
+                    : '；目标质量裕量待监测数据'}
+                </small>
+              )}
+              <small className="muted">人工暂停/取消优先，控制器立即退出且不自动继续。</small>
+              <label className="toggle-row">
+                <input type="checkbox" checked={positionSelectionEnabled}
+                  onChange={async (e) => {
+                    const enabled = e.target.checked;
+                    onPositionSelectionEnabled?.(enabled);
+                    if (autoMast && autoMast.mode !== 'off') {
+                      setAutoMastPending(true);
+                      try {
+                        await onAutoMastMode(autoMast.mode, {
+                          position_selection_enabled: enabled ? 1 : 0,
+                        });
+                      } finally { setAutoMastPending(false); }
+                    }
+                  }} />
+                <span>升杆无效时通信感知选点（附近候选评分移动恢复）</span>
+              </label>
+            </section>
+            <section className="step-block" aria-label="通信感知选点与覆盖热力图">
+              <div className="step-head"><span>通信感知选点 · 覆盖热力图</span></div>
+              <small className="muted">
+                热力图为后端网格预测（假设杆高 2.2 m、双端理想对准，前端只着色）；
+                绿 SNR&gt;恢复门限 / 黄绿 触发–恢复 / 琥珀 40–触发 / 红 &lt;40 dB。
+                门限为演示质量门限（非真实中断）。
+              </small>
+              <div className="btn-grid" role="group" aria-label="热力图开关">
+                <button type="button" className={heatmapVisible ? 'active' : ''}
+                  aria-pressed={heatmapVisible} disabled={heatmapLoading}
+                  onClick={() => onToggleHeatmap?.(!heatmapVisible)}>
+                  {heatmapVisible ? '关闭热力图' : '打开热力图'}
+                </button>
+                <button type="button" disabled={heatmapLoading || !heatmapVisible}
+                  onClick={() => onRefreshHeatmap?.()}>
+                  {heatmapLoading ? '计算中…' : '刷新热力图'}
+                </button>
+              </div>
+              {heatmapData && heatmapVisible && (
+                <small className="muted" style={{ display: 'block' }} role="status">
+                  热力图仿真时间 {heatmapData.sim_time_s} s · 场景 {heatmapData.scene_id}
+                  {' '}· 参考端 ({heatmapData.reference_position?.x}, {heatmapData.reference_position?.y})
+                  {' '}· {heatmapData.cells?.length} 格（步长 {heatmapData.step_m} m）
+                </small>
+              )}
+              {autoMast?.position_selection?.selected && (
+                <div className="compare-summary">
+                  <small role="status">
+                    选中点 ({autoMast.position_selection.selected.x}, {autoMast.position_selection.selected.y})
+                    {' '}预测 SNR 高杆 {autoMast.position_selection.selected.predicted_snr_high_db} /
+                    {' '}低杆 {autoMast.position_selection.selected.predicted_snr_low_db} dB
+                    {' '}· {autoMast.position_selection.selected.los_status}
+                    {' '}· 路径 {autoMast.position_selection.selected.path_length_m} m
+                    {' '}· 评分 {autoMast.position_selection.selected.score}
+                    {autoMast.position_selection.actual_move_distance_m != null
+                      ? ` · 实际移动 ${autoMast.position_selection.actual_move_distance_m} m` : ''}
+                    {autoMast.position_selection.retest_snr_db != null
+                      ? ` · 复测 ${autoMast.position_selection.retest_snr_db} dB` : ''}
+                  </small>
+                  <div className="kv-grid">
+                    {(autoMast.position_selection.top_candidates || []).slice(0, 5).map((c) => (
+                      <div className="kv-item" key={`${c.rank}-${c.x}-${c.y}`}>
+                        <span className="kv-label">候选{c.rank} ({c.x}, {c.y})</span>
+                        <span className="kv-val">
+                          {c.predicted_snr_high_db} dB · {c.path_length_m} m · 分 {c.score}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <small className="muted">{autoMast.position_selection.score_formula}</small>
+                </div>
+              )}
+              {autoMast?.position_selection?.status === 'no_solution' && (
+                <small role="alert" style={{ display: 'block' }}>
+                  选点无解：附近无可达恢复点，保持停车报告失败（未移动）。
+                </small>
               )}
             </section>
-            <section className="step-block" aria-label="链路对比演示">
-              <div className="step-head"><span>链路对比演示</span></div>
+            <ExperimentPanel experiment={experiment} sceneId={sceneData?.scene_id}
+              onUpdate={onExperimentUpdate} />
+            <CollectionPanel key={sceneData?.scene_id} scene={sceneData} collection={collection}
+              onUpdate={onCollectionUpdate} onResync={onCollectionResync} />
+            <section className="step-block" aria-label="冻结双端升杆对比">
+              <div className="step-head"><span>冻结双端升杆对比</span></div>
               <small className="muted">同一对点位，杆高 0.8 m vs 2.2 m 各跑一次定点采集（corridor_lab，遮挡：走廊南侧临时箱，顶高 1.05 m）。</small>
               <button className="btn-primary action-button" type="button"
                 disabled={compareActive ? false : pairReserved || !sceneData || sceneData.scene_id !== 'corridor_lab'}
@@ -569,7 +764,13 @@ export default function ControlPanel({
                   <div className="align-duration" role="status">
                     {`Δ路损 ${linkCompare.summary.delta.path_loss_db == null ? '—' : `${linkCompare.summary.delta.path_loss_db.toFixed(1)} dB`} · ΔSNR ${linkCompare.summary.delta.snr_db == null ? '—' : `${linkCompare.summary.delta.snr_db.toFixed(1)} dB`} · Δ速率 ${linkCompare.summary.delta.rate_mbps == null ? '—' : `${linkCompare.summary.delta.rate_mbps.toFixed(0)} Mbps`}${linkCompare.summary.delta.shannon_uncapped_mbps == null ? '' : ` · Δ香农（未封顶）${linkCompare.summary.delta.shannon_uncapped_mbps.toFixed(0)} Mbps`}`}
                   </div>
-                  <small className="muted">Δ速率 = 0 是预期：两次都撞 100 Mbps 封顶，升杆有效看 Δ路损 / ΔSNR。点位 ugv_01 (20.5, 8.9) / ugv_02 (25.0, 8.9)，各 {linkCompare.summary.low.sample_count} 个样本。</small>
+                  <small className="muted">Δ速率 = 0 是预期：两次都撞 100 Mbps 模型封顶，升杆有效看 Δ路损 / ΔSNR。点位 ugv_01 (20.5, 8.9) / ugv_02 (25.0, 8.9)，各 {linkCompare.summary.low.sample_count} 个样本。</small>
+                  {linkCompare.summary.low.avg_nlos_loss_db != null && (
+                    <small className="muted" style={{ display: 'block' }}>
+                      平均遮挡附加损耗：低杆 {fmtDb(linkCompare.summary.low.avg_nlos_loss_db)} → 高杆 {fmtDb(linkCompare.summary.high.avg_nlos_loss_db)}
+                      （Δ {fmtDb(linkCompare.summary.delta.nlos_loss_db)}）；平均自由空间损耗低杆 {fmtDb(linkCompare.summary.low.avg_path_loss_fs_db)} / 高杆 {fmtDb(linkCompare.summary.high.avg_path_loss_fs_db)}。
+                    </small>
+                  )}
                   <small className="muted">
                     <a href={api.exportRun(linkCompare.summary.low.run_id, 'csv')} download>低杆 CSV</a>
                     {' · '}
@@ -840,7 +1041,7 @@ export default function ControlPanel({
                       step="5"
                       value={manualYaw}
                       aria-label="云台方位角"
-                      disabled={pairAuto || pairReserved}
+                      disabled={gimbalLocked || pairReserved}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setManualYaw(val);
@@ -860,7 +1061,7 @@ export default function ControlPanel({
                       step="5"
                       value={manualPitch}
                       aria-label="云台俯仰角"
-                      disabled={pairAuto || pairReserved}
+                      disabled={gimbalLocked || pairReserved}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setManualPitch(val);
@@ -885,7 +1086,7 @@ export default function ControlPanel({
                     />
                     <span>{manualLift.toFixed(2)} m</span>
                   </div>
-                  <button className="demo-card" disabled={pairAuto || pairReserved}
+                  <button className="demo-card" disabled={gimbalLocked || pairReserved}
                     onClick={() => {
                       onFocusTerminal?.(gimbalTerminal);
                       onControlGimbal?.(gimbalTerminal, { demo_scan: true });

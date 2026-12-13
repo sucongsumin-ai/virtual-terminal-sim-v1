@@ -218,8 +218,18 @@ class MeasurementStateMachine:
         self._capturing = False
         self._stop = False
         self._charge_cycles = 0
-        self._retries_total = 0
-        self._settle_times: List[float] = []
+        # 全程统计真相是 writer 的持久化事件日志（events.jsonl）：
+        # 恢复时先载入中断前事件，retries_total / 停稳样本据此续算，
+        # 不再只计续跑段。旧 run 无事件日志时 writer 标统计不完整。
+        _stats = (writer.statistics_summary()
+                  if hasattr(writer, "statistics_summary") else {
+                      "retries_total": 0, "settle_times_wall_s": [],
+                      "statistics_complete": False,
+                      "statistics_incomplete_reasons":
+                          ["writer_without_event_log"]})
+        self._retries_total = int(_stats.get("retries_total", 0))
+        self._settle_times: List[float] = list(
+            _stats.get("settle_times_wall_s", []))
         self._align_errors: List[float] = []
         self._align_errors_peer: List[float] = []  # 双车对端（ugv_02）侧对准误差
         self._path_losses: List[float] = []
@@ -235,6 +245,20 @@ class MeasurementStateMachine:
             self.point_index = int(resume_from.get("next_point_index", 0))
             self.completed_ids = list(resume_from.get("completed_point_ids", []))
             self.skipped_ids = list(resume_from.get("skipped_point_ids", []))
+            # 降级/跳过原因随恢复一起还原（旧 checkpoint 无降级列表时
+            # 由 main 从测量日志重建后传入；缺失则为空，不伪造）。
+            self._degraded_ids = list(resume_from.get("degraded_point_ids", []))
+            self._skip_reasons = dict(resume_from.get("skip_reasons", {}))
+            # 汇总统计从已有最终记录重建，恢复后结果口径与不中断一致。
+            for _rec in resume_from.get("_final_records", []):
+                for _s in _rec.get("samples", []):
+                    self._samples_total += 1
+                    if _s.get("los_status") == "LoS":
+                        self._los_count += 1
+                    if _s.get("path_loss_db") is not None:
+                        self._path_losses.append(_s["path_loss_db"])
+                    if _s.get("snr_db") is not None:
+                        self._snrs.append(_s["snr_db"])
 
     # -- 工具 --
     def _set_phase(self, phase: str) -> None:
@@ -293,6 +317,10 @@ class MeasurementStateMachine:
             await self._wait_until(lambda: len(self.odom) >= 5, 10.0)
             self.odom.calibrate_clock()
             while self.point_index < len(self.points) and not self._stop:
+                if self._current_point_id() in (set(self.completed_ids)
+                                                | set(self.skipped_ids)):
+                    self.point_index += 1  # 已有最终结局，不重采、不重复记
+                    continue
                 if self._need_charge():
                     await self._do_charging()
                     if self._stop:
@@ -338,21 +366,89 @@ class MeasurementStateMachine:
             await asyncio.sleep(1.0)
         raise RuntimeError(f"充电等待超时：soc 仍未达到 {self.resume_soc}%")
 
+    def _synthetic_fields(self) -> Dict[str, Any]:
+        """顶层合成标记：替身驱动 synthetic=True；真机驱动才为 False。"""
+        if type(self.radio).__name__ == "MockRadioDriver":
+            return {"synthetic": True, "source": "simulated_link_model"}
+        return {"synthetic": False, "source": type(self.radio).__name__}
+
+    def _refresh_statistics_from_events(self) -> Dict[str, Any]:
+        """以持久化事件日志为准刷新内存统计（去重后全程口径）。"""
+        if hasattr(self.writer, "statistics_summary"):
+            stats = self.writer.statistics_summary()
+            self._retries_total = int(stats.get("retries_total", 0))
+            self._settle_times = list(stats.get("settle_times_wall_s", []))
+            return stats
+        return {"retries_total": self._retries_total,
+                "settle_sample_count": len(self._settle_times),
+                "settle_times_wall_s": list(self._settle_times),
+                "settle_p95_s": 0.0, "settle_p95_unit": "wall_second",
+                "statistics_complete": False,
+                "statistics_incomplete_reasons":
+                    ["writer_without_event_log"],
+                "statistics_source": "events.jsonl"}
+
+    def _record_retry_event(self, point_id: str, attempt: int,
+                            reason: str, will_retry: bool) -> None:
+        """每笔计数失败先落盘 retry 事件，再推进重试/SKIP。
+
+        retries_total 沿用既有定义（失败 attempt 总数，含最终导致
+        SKIP 的失败）；will_retry 区分是否真的再试。事件先 fsync，
+        强杀后恢复按 event_id 去重续算，不丢、不重计。
+        """
+        self.writer.append_event({
+            "event_type": "retry", "point_id": point_id,
+            "attempt": attempt, "reason": reason,
+            "will_retry": bool(will_retry),
+            "counts_toward": "retries_total"})
+        self._refresh_statistics_from_events()
+
+    def _record_settle_sample(self, point_id: str, attempt: int,
+                              duration_wall_s: float) -> None:
+        """SETTLE 判定通过才记停稳样本（既有样本定义不变）。
+
+        用时为墙钟秒；中断时未完成的停稳不产生样本，进程停机时间
+        不进样本。事件落盘后恢复按 event_id 去重，全程一次算 P95。
+        """
+        self.writer.append_event({
+            "event_type": "settle_sample", "point_id": point_id,
+            "attempt": attempt, "outcome": "passed",
+            "duration_wall_s": float(duration_wall_s),
+            "duration_unit": "wall_second"})
+        self._refresh_statistics_from_events()
+
+    def _planned_point(self, point: Dict[str, Any], point_id: str) -> Dict[str, Any]:
+        return {"point_id": point_id, "x": point.get("x"), "y": point.get("y"),
+                "yaw_deg": point.get("yaw_deg", 0.0),
+                "mast_height_m": point.get("mast_height_m")}
+
     def _write_checkpoint(self) -> None:
+        # 最终记录落盘后同步刷 odom：强杀不丢已完成点采集窗的轨迹帧，
+        # 否则 measurements 窗口回指不到 odom 覆盖（对齐误差超限）。
+        try:
+            for _row in self.odom.drain_new():
+                self.writer.append_odom(_row, self.odom.clock_offset_ms)
+            self.writer.flush_odom()
+        except Exception:
+            pass
         batt = self._battery(max_age_s=0.0)
         self.writer.write_checkpoint({
             "run_id": self.writer.run_id,
             "task_id": self.task.get("task_id"),
             "next_point_index": self.point_index + 1,
             "completed_point_ids": list(self.completed_ids),
+            "degraded_point_ids": list(self._degraded_ids),
             "skipped_point_ids": list(self.skipped_ids),
             "skip_reasons": dict(self._skip_reasons),
+            "truth_source": "measurements.jsonl",
             "battery_soc_pct": batt.get("soc_pct"),
             "checkpoint_mono_ms": int(time.monotonic() * 1000),
         })
         self.writer.update_manifest(next_point_index=self.point_index + 1,
                                     completed_point_ids=list(self.completed_ids),
-                                    skipped_point_ids=list(self.skipped_ids))
+                                    degraded_point_ids=list(self._degraded_ids),
+                                    skipped_point_ids=list(self.skipped_ids),
+                                    skip_reasons=dict(self._skip_reasons))
 
     # -- 单点 --
     async def _run_point(self) -> bool:
@@ -366,16 +462,25 @@ class MeasurementStateMachine:
                 reason = "DEGRADED"
             if reason is None:
                 return True  # 成功，VERIFY 内已写检查点
-            # ABORTED → 重试或 SKIP
-            self._retries_total += 1
+            # ABORTED → 重试或 SKIP。先持久化 retry 事件（全程统计），
+            # 再写最终 SKIP 记录 / 进入下一次 attempt。
+            self._record_retry_event(
+                point_id, self.attempt, reason,
+                will_retry=self.attempt < self.max_retries)
             if self.attempt >= self.max_retries:
-                self.skipped_ids.append(point_id)
-                self._skip_reasons[point_id] = reason
-                self._write_checkpoint()
+                # 先写测量日志（真相）并 fsync，再写 checkpoint（索引）：
+                # 两者之间强杀，恢复时从日志重建，不丢跳过原因、不重复记。
                 self.writer.append_measurement({
                     "point_id": point_id, "attempt": self.attempt,
+                    **self._synthetic_fields(),
+                    "planned_point": self._planned_point(point, point_id),
                     "timestamp_utc": _utc_now_iso(), "qc_flag": "SKIP",
                     "skip_reason": reason, "status": "SKIP"})
+                self.writer.fsync_measurements()
+                if point_id not in self.skipped_ids:
+                    self.skipped_ids.append(point_id)
+                self._skip_reasons[point_id] = reason
+                self._write_checkpoint()
                 return True  # 跳过，继续下一测点，不阻塞整轮
             self.attempt += 1
             await self._sleep_sim(1.0)
@@ -387,7 +492,7 @@ class MeasurementStateMachine:
             nav = await self._phase_navigate(point)
             if nav is not None:
                 return nav
-            settle = await self._phase_settle(point)
+            settle = await self._phase_settle(point, point_id)
             if settle is not None:
                 return settle
             align = await self._phase_align(point)
@@ -506,7 +611,8 @@ class MeasurementStateMachine:
         return _check_settle_window(rows, window_s=window_s,
                                     thresholds=thresholds, target=target)
 
-    async def _phase_settle(self, point: Dict[str, Any]) -> Optional[str]:
+    async def _phase_settle(self, point: Dict[str, Any],
+                            point_id: Optional[str] = None) -> Optional[str]:
         self._set_phase("SETTLE")
         acq = self.config.get("acquisition", {})
         # 窗口按 odom 单调时间戳取 1.0 s：替身 mono 时间戳是墙钟单调钟，
@@ -524,7 +630,9 @@ class MeasurementStateMachine:
             self.settle_timeout_s, 0.05)
         if not ok:
             return "SETTLE_TIMEOUT"
-        self._settle_times.append(time.monotonic() - t0)
+        self._record_settle_sample(
+            point_id or point.get("point_id", f"P{self.point_index + 1:03d}"),
+            self.attempt, time.monotonic() - t0)
         return None
 
     def _peer_pose(self) -> Dict[str, Any]:
@@ -686,6 +794,10 @@ class MeasurementStateMachine:
                            "mast_height_m": ps.get("lift_height_m")}
         record = {
             "point_id": point_id, "attempt": self.attempt,
+            **self._synthetic_fields(),
+            "planned_point": self._planned_point(point, point_id),
+            "capture_window": {"t_start_mono_ms": t_start,
+                               "t_end_mono_ms": t_end},
             "timestamp_utc": _utc_now_iso(), "timestamp_mono_ms": t_end,
             "pose": {"x": point["x"], "y": point["y"], "yaw_deg": point.get("yaw_deg", 0.0)},
             "pose_mean": mean_pose, "covariance_trace_m2": mean_pose["covariance_trace_m2"],
@@ -703,7 +815,7 @@ class MeasurementStateMachine:
                 "link_grade": samples[-1].get("link_grade")},
             "samples": samples,
             "sample_count": len(samples),
-            "sigmf": {**sigmf, "synthetic": True},
+            "sigmf": {**sigmf, **self._synthetic_fields()},
             "loc_lost": pose.get("localization_status") == "LOST",
             # CAPTURE 分级：DEGRADED 本点仍计完成，只降 qc_flag。
             "qc_flag": "DEGRADED" if degraded else "OK",
@@ -711,12 +823,14 @@ class MeasurementStateMachine:
             "capture_rms_2d_m": round(capture_rms_m, 4) if capture_rms_m is not None else None,
             "battery_soc_pct": batt.get("soc_pct"),
         }
-        self.writer.append_measurement(record)
+        appended = self.writer.append_measurement(record)
         self.writer.fsync_measurements()
-        self.completed_ids.append(point_id)
-        if degraded:
+        if point_id not in self.completed_ids:
+            self.completed_ids.append(point_id)
+        if degraded and point_id not in self._degraded_ids:
             self._degraded_ids.append(point_id)
         self._write_checkpoint()
+        _ = appended  # False=已有最终记录（恢复重入），不重复计数
         # 下一点导航前降杆至 0.8 m（互锁：杆 >0.9 m 拒绝 goto；双车两侧都降，
         # 否则下一测点对端 goto 会以 MAST_TOO_HIGH 被拒）。
         self.payload.set_mast(0.8)
@@ -736,10 +850,12 @@ class MeasurementStateMachine:
         # points_aborted：最终 ABORTED/SKIP 的点数（本阶段 SKIP 即 ABORTED 终态，
         # 与 points_skipped 同值；retries_total 为失败 attempt 总数，见契约文档）。
         aborted = skipped
-        settle_p95 = 0.0
-        if self._settle_times:
-            ordered = sorted(self._settle_times)
-            settle_p95 = round(ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)], 2)
+        # 全程统计以持久化事件日志重算：恢复前后样本合并一次算 P95
+        # （既有定义/墙钟秒单位不变），不平均分段 P95；旧 run 或
+        # 断档无法确认前半段时 statistics_complete=False 并列原因，
+        # retries_total / settle_p95_s 此时只是已确认部分的可用值。
+        stats = self._refresh_statistics_from_events()
+        settle_p95 = float(stats.get("settle_p95_s", 0.0))
         return {
             "run_id": self.writer.run_id,
             "task_id": self.task.get("task_id"),
@@ -754,7 +870,8 @@ class MeasurementStateMachine:
             "degraded_point_ids": list(self._degraded_ids),
             # 已采合格点数（= points_completed，同口径别名，供上位汇总直读）。
             "points_qualified": completed,
-            "retries_total": self._retries_total,
+            "retries_total": int(stats.get("retries_total",
+                                           self._retries_total)),
             "mean_path_loss_db": round(statistics.mean(self._path_losses), 2) if self._path_losses else None,
             "mean_snr_db": round(statistics.mean(self._snrs), 2) if self._snrs else None,
             "los_ratio": round(self._los_count / max(1, self._samples_total), 3),
@@ -762,6 +879,13 @@ class MeasurementStateMachine:
             # 双车对端（ugv_02）侧平均对准误差；单车任务为 null。
             "mean_align_error_deg_peer": round(statistics.mean(self._align_errors_peer), 2) if self._align_errors_peer else None,
             "settle_p95_s": settle_p95,
+            "settle_p95_unit": stats.get("settle_p95_unit", "wall_second"),
+            "settle_sample_count": int(stats.get("settle_sample_count", 0)),
+            "statistics_complete": bool(stats.get("statistics_complete")),
+            "statistics_incomplete_reasons":
+                list(stats.get("statistics_incomplete_reasons", [])),
+            "statistics_source": stats.get("statistics_source",
+                                           "events.jsonl"),
             "samples": self._samples_total,
             "battery_soc_pct": (self._battery(max_age_s=0.0) or {}).get("soc_pct"),
             "charge_cycles": self._charge_cycles,

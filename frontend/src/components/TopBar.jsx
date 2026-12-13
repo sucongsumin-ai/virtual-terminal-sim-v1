@@ -20,7 +20,7 @@ const TopBar = React.memo(function TopBar({
     <>
     <header className="top-bar">
       <div className="brand">
-        <span>虚拟多终端仿真系统</span>
+        <span>三维无线通信仿真平台</span>
         <span className="brand-badge">V1</span>
         <span
           style={{
@@ -64,14 +64,17 @@ const TopBar = React.memo(function TopBar({
           <span className="ctrl-label">视角</span>
           {/* P2-6：视角按钮文案统一——前两个是“怎么看”，第三个也是“怎么看”
               （第三人称跟随），不再是“看谁”。 */}
-          <button className={viewMode === '2D' ? 'active' : ''} onClick={() => onViewModeChange('2D')}>
-            2D 地图
+          <button aria-pressed={viewMode === 'COMM'} className={viewMode === 'COMM' ? 'active' : ''} onClick={() => onViewModeChange('COMM')} title="双车、天线、障碍物与通信射线同框">
+            通信观察
           </button>
           <button className={viewMode === '3D' ? 'active' : ''} onClick={() => onViewModeChange('3D')}>
             3D 全景
           </button>
           <button aria-pressed={viewMode === 'OBSERVE'} className={viewMode === 'OBSERVE' ? 'active' : ''} onClick={() => onViewModeChange('OBSERVE')} title="第三人称 · 跟随选中终端">
-            第三人称跟随
+            跟随车辆
+          </button>
+          <button className={viewMode === '2D' ? 'active' : ''} onClick={() => onViewModeChange('2D')}>
+            2D 地图
           </button>
         </div>
 
@@ -104,10 +107,10 @@ const TopBar = React.memo(function TopBar({
         {/* 双时钟 + 电量档位（方案 §2.4）：仿真时间/墙钟时间同时标，档位 demo=演示加速、realistic=真实功率模型。 */}
         <div className="ctrl-group">
           <span
-            className="ctrl-label"
+            className="clock-label"
             title={`电量档位：${simClock?.battery_profile === 'realistic' ? '真实功率模型（48V/24Ah，充电 1.5h）' : '演示加速（充电 +3.0%/min）'}；仿真时间按倍速推进，墙钟时间按真实流逝`}
           >
-            电量{simClock?.battery_profile === 'realistic' ? '真实' : '演示'} · 仿真 {(simClock?.sim_time_s ?? 0).toFixed(1)}s / 墙钟 {(simClock?.wall_time_s ?? 0).toFixed(1)}s
+            {simClock?.replay ? '历史回放（只读）· 仿真 ' : '实时 · 仿真 '}{(simClock?.sim_time_s ?? 0).toFixed(1)}s · 墙钟 {(simClock?.wall_time_s ?? 0).toFixed(1)}s
           </span>
           <button
             className={simClock?.battery_profile === 'realistic' ? 'active' : ''}

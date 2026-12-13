@@ -32,6 +32,10 @@ from collector.odom_buffer import OdomBuffer
 from collector.payload_client import create_payload_client
 from collector.radio_driver import create_radio_driver
 from collector.state_machine import MeasurementStateMachine
+from collector.traceability import (EVENT_LOG_NAME, git_code_info,
+                                    link_config_info, planned_points,
+                                    read_events, reconstruct_resume,
+                                    summarize_statistics)
 from collector.writer import RunWriter, utc_now_iso
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -79,7 +83,22 @@ def build_manifest(*, run_id: str, task: dict, config: dict,
         "next_point_index": (resume_from or {}).get("next_point_index", 0),
         "resume_from_point_index": (resume_from or {}).get("next_point_index", 0),
         "completed_point_ids": (resume_from or {}).get("completed_point_ids", []),
+        "degraded_point_ids": (resume_from or {}).get("degraded_point_ids", []),
         "skipped_point_ids": (resume_from or {}).get("skipped_point_ids", []),
+        "skip_reasons": (resume_from or {}).get("skip_reasons", {}),
+        # 追溯：实际代码提交/dirty、链路配置指纹与参数快照、有序计划点。
+        # 真相模型：measurements.jsonl 为最终记录唯一真相，checkpoint 为索引。
+        "traceability": {
+            "code": git_code_info(REPO_ROOT),
+            # 统一参数快照（与后端 run 历史同 schema）：指纹+数值+来源；
+            # rf 实际值参与同名漂移检测，但不驱动链路模型。
+            "link_config": link_config_info(
+                REPO_ROOT / "backend" / "link_config.json", collector_rf=rf),
+            "truth_source": "measurements.jsonl",
+            "checkpoint_role": "resume_index_only",
+            "statistics_source": EVENT_LOG_NAME,
+        },
+        "planned_points": planned_points(task),
         "rf": {"freq_hz": rf.get("freq_hz"), "bandwidth_hz": rf.get("bandwidth_hz"),
                "tx_gain_db": rf.get("tx_gain_db"), "rx_gain_db": rf.get("rx_gain_db"),
                "sample_rate_hz": rf.get("sample_rate_hz"),
@@ -240,14 +259,23 @@ async def cmd_run(args) -> int:
         run_root = REPO_ROOT / run_root
     resume_from = None
     if args.resume:
-        ckpt_path = run_root / args.resume / "checkpoint.json"
-        if ckpt_path.exists():
-            resume_from = json.loads(ckpt_path.read_text(encoding="utf-8"))
+        planned_ids = [pt["point_id"] for pt in planned_points(task)]
+        resume_from = reconstruct_resume(run_root / args.resume, planned_ids)
+        if resume_from is not None:
             run_id = args.resume
-            print(f"断点恢复：从 next_point_index={resume_from.get('next_point_index')} 继续"
-                  f"（run_id={run_id}，已完成 {resume_from.get('completed_point_ids')}）", flush=True)
+            _stats = resume_from.get("statistics") or {}
+            print(f"断点恢复（真相=measurements.jsonl）：从 "
+                  f"next_point_index={resume_from.get('next_point_index')} 继续"
+                  f"（run_id={run_id}，已完成 {resume_from.get('completed_point_ids')}，"
+                  f"降级 {resume_from.get('degraded_point_ids')}，"
+                  f"跳过 {resume_from.get('skipped_point_ids')}，"
+                  f"全程统计 retries_total={_stats.get('retries_total')} "
+                  f"停稳样本={_stats.get('settle_sample_count')} "
+                  f"统计完整={_stats.get('statistics_complete')}"
+                  f"{_stats.get('statistics_incomplete_reasons') or ''}）",
+                  flush=True)
         else:
-            print(f"未找到检查点 {ckpt_path}，按新任务跑", flush=True)
+            print(f"未找到 {run_root / args.resume} 的测量日志/检查点，按新任务跑", flush=True)
             run_id = new_run_id()
     else:
         run_id = args.run_id or new_run_id()
@@ -347,7 +375,8 @@ def cmd_check(args) -> int:
                     "clock_source", "clock_locked", "error_injection"):
             if key not in manifest:
                 problems.append(f"manifest 缺少字段 {key}")
-    ok_points = skip_points = 0
+    ok_points = skip_points = degraded_points = 0
+    final_seen: dict = {}
     max_align_err_ms = 0.0
     measurements = []
     if not meas_path.exists():
@@ -358,8 +387,16 @@ def cmd_check(args) -> int:
                 continue
             rec = json.loads(line)
             measurements.append(rec)
-            if rec.get("qc_flag") == "OK":
-                ok_points += 1
+            if rec.get("qc_flag") in ("OK", "DEGRADED", "SKIP"):
+                pid = rec.get("point_id")
+                if pid in final_seen:
+                    problems.append(f"{pid} 有重复最终记录")
+                final_seen[pid] = rec.get("qc_flag")
+            if rec.get("qc_flag") in ("OK", "DEGRADED"):
+                if rec.get("qc_flag") == "DEGRADED":
+                    degraded_points += 1
+                else:
+                    ok_points += 1
                 if "sigmf" not in rec:
                     problems.append(f"{rec.get('point_id')} 缺少 SigMF 索引")
                 else:
@@ -399,7 +436,7 @@ def cmd_check(args) -> int:
     # 时间戳对齐误差：每个 OK 点的窗口起止在 odom 轨迹上的最近帧偏差（验收线 <50 ms）。
     import bisect as _bisect
     for rec in measurements:
-        if rec.get("qc_flag") != "OK" or not odom_monos:
+        if rec.get("qc_flag") not in ("OK", "DEGRADED") or not odom_monos:
             continue
         for key in ("t_start", "t_end"):
             target = rec[key]["timestamp_mono_ms"]
@@ -411,10 +448,28 @@ def cmd_check(args) -> int:
     if odom_monos and max_align_err_ms >= 50:
         problems.append(f"时间戳对齐误差 {max_align_err_ms} ms ≥ 50 ms")
     ckpt = json.loads(ckpt_path.read_text(encoding="utf-8")) if ckpt_path.exists() else None
+    # 全程统计（events.jsonl）：旧 run 无事件日志只标统计不完整，
+    # 不把旧数据判 FAIL；事件日志本身撕裂/缺口/冲突则记问题。
+    events_path = run_dir / EVENT_LOG_NAME
+    events, events_torn = read_events(events_path)
+    extra_reasons = []
+    if (measurements or ckpt) and not events_path.exists():
+        extra_reasons.append("legacy_run_without_event_log")
+    statistics = summarize_statistics(
+        events, extra_incomplete_reasons=extra_reasons,
+        torn_tail=events_torn)
+    for reason in statistics["statistics_incomplete_reasons"]:
+        if reason != "legacy_run_without_event_log":
+            problems.append(f"统计事件日志不完整：{reason}")
     result = {"run_dir": str(run_dir), "manifest_ok": not problems,
-              "ok_points": ok_points, "skip_points": skip_points,
+              "ok_points": ok_points, "degraded_points": degraded_points,
+              "skip_points": skip_points,
+              "final_outcomes": final_seen,
+              "traceability_present": "traceability" in manifest,
+              "planned_points": len(manifest.get("planned_points", [])),
               "odom_rows": odom_rows, "odom_file": odom_path.name if odom_path else None,
-              "checkpoint": ckpt, "problems": problems,
+              "checkpoint": ckpt, "statistics": statistics,
+              "problems": problems,
               "timestamp_align_max_err_ms": max_align_err_ms,
               "verdict": "PASS" if not problems else "FAIL"}
     print(json.dumps(result, ensure_ascii=False, indent=2))

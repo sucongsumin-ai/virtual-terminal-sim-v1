@@ -30,6 +30,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -37,19 +38,53 @@ from typing import Any, Dict, Optional
 
 _CONFIG_PATH = Path(__file__).resolve().parent.parent / "link_config.json"
 _CONFIG_CACHE: Optional[Dict[str, Any]] = None
+_LOADED_SHA256: Optional[str] = None
+_FILE_STATE_CACHE: Dict[str, Any] = {}
 
 
 def load_link_config(path: Optional[Path] = None) -> Dict[str, Any]:
-    """读取链路参数（假设值）。结果缓存，改参数文件后需重启后端。"""
-    global _CONFIG_CACHE
+    """读取链路参数（假设值）。结果缓存，改参数文件后需重启后端。
+
+    ``backend/link_config.json`` 是唯一有效通信参数源；首次加载时记录
+    实际加载指纹，供参数快照比对文件指纹、标记 params_stale（第 8 步）。
+    """
+    global _CONFIG_CACHE, _LOADED_SHA256
     if path is None and _CONFIG_CACHE is not None:
         return _CONFIG_CACHE
     target = Path(path) if path is not None else _CONFIG_PATH
-    with target.open(encoding="utf-8") as handle:
-        config = json.load(handle)
+    raw = target.read_bytes()
+    config = json.loads(raw.decode("utf-8"))
     if path is None:
         _CONFIG_CACHE = config
+        _LOADED_SHA256 = hashlib.sha256(raw).hexdigest()
     return config
+
+
+def loaded_link_config_state() -> Optional[Dict[str, Any]]:
+    """已加载参数状态；尚未加载返回 None（不强制加载、不伪造指纹）。"""
+    if _CONFIG_CACHE is None or _LOADED_SHA256 is None:
+        return None
+    return {"config": dict(_CONFIG_CACHE), "loaded_sha256": _LOADED_SHA256}
+
+
+def current_file_sha256(path: Optional[Path] = None) -> Optional[str]:
+    """当前 link_config.json 文件指纹（按 mtime/size 缓存，遥测逐帧可查）。"""
+    target = Path(path) if path is not None else _CONFIG_PATH
+    try:
+        stat = target.stat()
+    except OSError:
+        return None
+    key = str(target)
+    cached = _FILE_STATE_CACHE.get(key)
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    try:
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    _FILE_STATE_CACHE[key] = (stamp, digest)
+    return digest
 
 
 def _align_loss_db(angle_error_deg: Optional[float], beamwidth_deg: float, cap_db: float) -> float:
@@ -88,8 +123,9 @@ def compute_link(
     distance_km = max(float(distance_m), 0.1) / 1000.0
 
     path_loss_fs = 32.44 + 20.0 * math.log10(freq_mhz) + 20.0 * math.log10(distance_km)
-    align_loss = _align_loss_db(angle_error_a_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"])
-    align_loss += _align_loss_db(angle_error_b_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"])
+    align_loss_a = _align_loss_db(angle_error_a_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"])
+    align_loss_b = _align_loss_db(angle_error_b_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"])
+    align_loss = align_loss_a + align_loss_b
     if los_status == "NLoS":
         walls = 1 if wall_count is None else max(1, wall_count)
         nlos_loss = nlos_extra_loss_db(walls, cfg)
@@ -98,7 +134,8 @@ def compute_link(
     path_loss_db = path_loss_fs + align_loss + nlos_loss
 
     noise_dbm = -174.0 + 10.0 * math.log10(bandwidth_hz) + cfg["noise_figure_db"]
-    snr_db = cfg["tx_power_dbm"] + cfg["tx_gain_dbi"] + cfg["rx_gain_dbi"] - path_loss_db - noise_dbm
+    rx_power_dbm = cfg["tx_power_dbm"] + cfg["tx_gain_dbi"] + cfg["rx_gain_dbi"] - path_loss_db
+    snr_db = rx_power_dbm - noise_dbm
 
     shannon_mbps = bandwidth_hz * math.log2(1.0 + 10.0 ** (snr_db / 10.0)) / 1e6
     rate_mbps = min(cfg["rate_cap_mbps"], max(0.0, shannon_mbps))
@@ -113,6 +150,9 @@ def compute_link(
     else:
         link_grade = "差"
 
+    # 旧五字段数值与舍入不变；以下分解量由本计算过程直接输出（第 8 步），
+    # 前端只展示、不重复实现公式。总路损含遮挡附加：
+    # path_loss_db = path_loss_fs_db + align_loss_a_db + align_loss_b_db + nlos_loss_db。
     return {
         "path_loss_db": round(path_loss_db, 2),
         "snr_db": round(snr_db, 2),
@@ -120,12 +160,35 @@ def compute_link(
         # 香农未封顶值：只作对照（CSV / 卡片脚注），不是可达速率。
         "shannon_uncapped_mbps": round(max(0.0, shannon_mbps), 2),
         "link_grade": link_grade,
+        "path_loss_fs_db": round(path_loss_fs, 2),
+        "align_loss_a_db": round(align_loss_a, 2),
+        "align_loss_b_db": round(align_loss_b, 2),
+        "align_loss_total_db": round(align_loss, 2),
+        "nlos_loss_db": round(nlos_loss, 2),
+        "tx_power_dbm": cfg["tx_power_dbm"],
+        "tx_gain_dbi": cfg["tx_gain_dbi"],
+        "rx_gain_dbi": cfg["rx_gain_dbi"],
+        "rx_power_dbm": round(rx_power_dbm, 2),
+        "noise_dbm": round(noise_dbm, 2),
+        "noise_figure_db": cfg["noise_figure_db"],
+        "frequency_ghz": cfg["frequency_ghz"],
+        "bandwidth_mhz": cfg["bandwidth_mhz"],
+        # 理论容量 = 香农未封顶值；rate_mbps 是其封顶后数值（仅模型封顶）。
+        "theoretical_capacity_mbps": round(max(0.0, shannon_mbps), 2),
+        "rate_cap_mbps": cfg["rate_cap_mbps"],
+        "rate_capped": bool(shannon_mbps > cfg["rate_cap_mbps"]),
+        # 通信质量等级（展示分级）阈值与到“优”下限裕量；与自动恢复
+        # 演示质量门限（目标/触发/恢复）是两套东西，字段分离。
+        "grade_snr_good_db": grade_good,
+        "grade_snr_fair_db": grade_fair,
+        "link_margin_grade_db": round(snr_db - grade_good, 2),
+        "parameter_source_label": "模型假设·未核实",
     }
 
 
 def link_metrics_for_pair(pair_metrics: Dict[str, Any],
                           config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """把 ``pair_metrics`` 的输出换算成链路 4 字段，供快照并入。"""
+    """把 ``pair_metrics`` 的输出换算成链路字段（含预算分解），供快照并入。"""
     return compute_link(
         pair_metrics["distance_3d_m"],
         pair_metrics["ugv_01_angle_error_deg"],

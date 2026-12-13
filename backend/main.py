@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, Literal
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +19,13 @@ from pydantic import BaseModel
 from backend.adapter.platform_adapter import PlatformAdapter, StandardPlatformAdapter
 from backend.adapter.platform_v2_mqtt import PlatformV2MqttBridge
 from backend.engine.antenna_alignment import PAIR_IDS
+from backend.engine.auto_mast import AutoMastBusy
+from dataclasses import asdict as _dataclass_asdict
+
 from backend.engine.dual_collect import CollectRequest, preset_points
+from backend.engine.experiments import (BuildRequest, ExperimentRequest,
+                                        build_experiment, list_experiments)
+from backend.engine.link_params import backend_parameter_snapshot, backend_parameter_status
 from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.simulator import CollectionBusy, DuplicateTask, SimulationEngine
 from backend.run_history import RunHistory
@@ -89,9 +96,14 @@ def _build_telemetry_payload(events: list[Dict[str, Any]], server_mono_ms: float
             "coop_state": adapter.format_coop_state(engine.coordinator.state),
             "alignment_mode": engine.alignment_mode,
             "pair_alignment": engine.pair_alignment,
+            "link_state": engine.link_display_snapshot(),
             "collection": engine.collection.snapshot() if engine.collection else None,
             "dual_align_demo": engine.dual_align_demo.snapshot() if engine.dual_align_demo else None,
             "link_compare": engine.link_compare.snapshot() if engine.link_compare else None,
+            "experiment": engine.experiment.snapshot() if getattr(engine, "experiment", None) else None,
+            "auto_mast": engine.auto_mast.snapshot(),
+            "link_params_status": backend_parameter_status(
+                _dataclass_asdict(engine.auto_mast.config)),
             "events": events,
         }
 
@@ -129,7 +141,11 @@ async def _simulation_loop() -> None:
 async def lifespan(app: FastAPI):
     run_db = Path(os.environ.get("VTS_RUN_DB", str(FRONTEND_DIST.parents[1] / "runtime" / "vts-runs.sqlite3")))
     run_db.parent.mkdir(parents=True, exist_ok=True)
-    history = engine.history = RunHistory(run_db)
+    engine.experiment_dir = run_db.parent / "experiments"
+    history = engine.history = RunHistory(
+        run_db,
+        parameter_snapshot_provider=lambda: backend_parameter_snapshot(
+            _dataclass_asdict(engine.auto_mast.config)))
     task = None
     try:
         platform_v2_bridge.start()
@@ -243,6 +259,9 @@ def control_gimbal(terminal_id: str, req: GimbalControlRequest) -> Dict[str, Any
         try:
             engine.require_collection_free(terminal_id)
             term = engine.get_terminal(terminal_id)
+            if engine.auto_mast.mode != "off" and terminal_id in PAIR_IDS:
+                raise HTTPException(status_code=409, detail={"code": "AUTO_MAST_ACTIVE",
+                                                               "message": "通信感知自动升杆模式开启中，请先切回冻结脚本模式再手动操作云台/升降杆"})
             if (engine.alignment_mode == "ugv_pair_auto" and terminal_id in PAIR_IDS
                     and (req.demo_scan or req.yaw is not None or req.pitch is not None or req.lift_height is None)):
                 raise HTTPException(status_code=409, detail={"code": "AUTO_ALIGNMENT_ACTIVE",
@@ -295,7 +314,8 @@ async def set_alignment(req: AlignmentModeRequest) -> Dict[str, Any]:
         engine.set_alignment_mode(req.alignment_mode)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail={"code": "COOP_ACTIVE", "message": str(exc)})
-    return {"alignment_mode": engine.alignment_mode, "pair_alignment": engine.pair_alignment}
+    return {"alignment_mode": engine.alignment_mode, "pair_alignment": engine.pair_alignment,
+            "link_state": engine.link_display_snapshot()}
 
 
 class DualAlignDemoRequest(BaseModel):
@@ -347,6 +367,106 @@ def cancel_link_compare():
         raise HTTPException(409, detail=str(exc)) from exc
 
 
+class AutoMastModeRequest(BaseModel):
+    mode: str
+    config: Optional[Dict[str, float]] = None
+
+
+@app.post("/api/v1/auto-mast/mode")
+def set_auto_mast_mode(req: AutoMastModeRequest):
+    """通信感知自动升杆模式：off（冻结脚本，默认）| monitor（仅监测）| auto（自动恢复）。
+
+    可选 config 覆盖演示质量门限等参数，校验 trigger < recovery <= target，
+    非法返回 400；与链路对比/采集/协同占用冲突返回 409。
+    """
+    try:
+        return engine.set_auto_mast_mode(req.mode, req.config)
+    except (AutoMastBusy, CollectionBusy) as exc:
+        raise HTTPException(409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.get("/api/v1/link-heatmap")
+def link_heatmap(step_m: float = Query(1.0, ge=0.5, le=2.0),
+                 mast_m: float = Query(2.2, ge=0.8, le=2.5)):
+    """覆盖热力图网格（第 5 步）：后端逐格算 SNR，前端只着色。
+
+    假设自适应端位于格点、杆高 mast_m、双端云台理想对准；附统一
+    仿真时间。演示质量门限为相对门限；100 Mbps 仅模型封顶。
+    """
+    try:
+        return engine.link_heatmap(step_m=step_m, mast_m=mast_m)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.post("/api/v1/experiments/build")
+def build_experiment_config(req: BuildRequest):
+    """四类模板配置生成（几何在后端，前端只传数值/策略）。"""
+    try:
+        return build_experiment(req).model_dump()
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc))
+
+
+@app.post("/api/v1/experiments")
+def start_experiment(req: ExperimentRequest):
+    try:
+        return engine.start_experiment(req)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+    except (TerrainUnreachableError, ValueError) as exc:
+        raise HTTPException(422, detail=str(exc))
+
+
+@app.get("/api/v1/experiments")
+def get_experiments():
+    return {"items": list_experiments(engine),
+            "current": engine.experiment.snapshot()
+            if getattr(engine, "experiment", None) else None}
+
+
+@app.post("/api/v1/experiments/{experiment_id}/resume")
+def resume_experiment(experiment_id: str):
+    try:
+        return engine.resume_experiment(experiment_id)
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc))
+
+
+@app.post("/api/v1/experiments/cancel")
+def cancel_experiment():
+    try:
+        return engine.cancel_experiment()
+    except CollectionBusy as exc:
+        raise HTTPException(409, detail=str(exc))
+
+
+@app.get("/api/v1/experiments/{experiment_id}/export")
+def export_experiment(experiment_id: str, format: Literal["json", "csv"] = "json"):
+    exp = getattr(engine, "experiment", None)
+    if exp is None or exp.experiment_id != experiment_id:
+        # 历史实验：从落盘 checkpoint 重建只读摘要导出（不启动运行）。
+        from backend.engine.experiments import ExperimentRun, experiment_root
+        try:
+            exp = ExperimentRun.load_for_resume(engine, experiment_root(engine),
+                                                experiment_id)
+        except ValueError as exc:
+            raise HTTPException(404, detail=str(exc))
+        exp.phase = "COMPLETED" if len(exp.results) == len(exp.request.conditions) else "INTERRUPTED"
+    headers = {"Content-Disposition":
+               f'attachment; filename="experiment-{experiment_id}.{format}"'}
+    if format == "csv":
+        return StreamingResponse(iter([exp.export_csv()]), media_type="text/csv",
+                                 headers=headers)
+    return StreamingResponse(
+        iter([json.dumps(exp.export_json(), ensure_ascii=False)]),
+        media_type="application/json", headers=headers)
+
+
 @app.get("/api/v1/collection/preset")
 def get_collection_preset():
     with engine.lock:
@@ -388,6 +508,19 @@ def list_runs(source: Literal["usrp_infra", "vts_web"] | None = None, task_type:
 @app.get("/api/v1/runs/{run_id}")
 def run_detail(run_id: str):
     data = engine.history.detail(run_id)
+    if data is None:
+        raise HTTPException(404, detail="运行记录不存在")
+    return data
+
+
+@app.get("/api/v1/runs/{run_id}/replay")
+def run_replay(run_id: str):
+    """第 7 步历史回放数据（只读）：按 run ID 返回帧+决策事件。
+
+    不发控制命令、不改变实时仿真；缺帧/缺仿真时间的旧记录在
+    missing 中明示，available=False 时前端只提示不伪造轨迹。
+    """
+    data = engine.history.replay(run_id)
     if data is None:
         raise HTTPException(404, detail="运行记录不存在")
     return data

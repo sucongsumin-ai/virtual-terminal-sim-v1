@@ -39,9 +39,13 @@ def run_steps(engine: SimulationEngine, seconds: float, dt: float = 0.05) -> Non
 
 
 def test_four_scenes_and_switching() -> None:
+    # 第 6 步场景扩展后共 8 套；本测试仍逐套切换校验出生点/间距/返充停靠，
+    # 新增 4 套的遮挡与链路断言见 test_step6_scenes.py。
     engine = SimulationEngine()
     ids = [s["scene_id"] for s in engine.scenes.list_summaries()]
-    assert set(ids) == {"corridor_lab", "stairwell_2f", "campus_mixed", "hybrid_building"}
+    assert set(ids) == {"corridor_lab", "stairwell_2f", "campus_mixed", "hybrid_building",
+                        "l_corridor", "high_wall_partition", "warehouse_racks",
+                        "occlusion_compare"}
 
     for sid in ids:
         res = engine.switch_scene(sid)

@@ -415,3 +415,191 @@ def test_capture_grading_ok_degraded_aborted():
     assert _grade_capture(_layered_rows(v=0.006), target)[:2] == ("ABORTED", "OVERSPEED")
     # 空窗口 → ABORTED/DRIFT（无 odom 覆盖，无法验证稳定）。
     assert _grade_capture([], target)[:2] == ("ABORTED", "DRIFT")
+
+
+# -- 2026-12-12 首单：采集追溯 + 断点续跑单一真相 --
+
+def test_traceability_manifest_fields():
+    from collector.main import build_manifest
+    task = {"task_id": "T1", "scene_id": "corridor_lab",
+            "points": [{"point_id": "P001", "x": 10.0, "y": 7.5, "yaw_deg": 90.0,
+                        "mast_height_m": 2.2},
+                       {"x": 12.0, "y": 7.5}],
+            "rf": {}, "charge": {}}
+    m = build_manifest(run_id="RUN_T", task=task, config={"battery": {}},
+                       scene={"scene_id": "corridor_lab", "sha256": "abc"},
+                       resume_from=None)
+    assert m["planned_points"][0] == {"index": 0, "point_id": "P001", "x": 10.0,
+                                      "y": 7.5, "yaw_deg": 90.0, "mast_height_m": 2.2}
+    assert m["planned_points"][1]["point_id"] == "P002"
+    code = m["traceability"]["code"]
+    assert code["commit"] != "unknown" and isinstance(code["dirty"], bool)
+    lc = m["traceability"]["link_config"]
+    assert len(lc["sha256"]) == 64 and lc["params"]["rate_cap_mbps"] == 100
+    assert "_note" not in lc["params"]
+    assert m["traceability"]["truth_source"] == "measurements.jsonl"
+
+
+def test_writer_idempotent_final_and_torn_tail(tmp_path):
+    manifest = {"run_id": "RUN_T2", "task_id": "T1"}
+    w = RunWriter(tmp_path, "RUN_T2", manifest)
+    rec = {"point_id": "P001", "attempt": 0, "qc_flag": "DEGRADED",
+           "synthetic": True, "source": "simulated_link_model"}
+    assert w.append_measurement(rec) is True
+    assert w.append_measurement(rec) is False  # 同点最终记录不重复
+    assert w.measurement_count() == 1
+    # 模拟强杀撕裂尾行：新 writer 打开时截断半行，已有最终结局仍在。
+    with (tmp_path / "RUN_T2" / "measurements.jsonl").open("a") as fh:
+        fh.write('{"point_id": "P002", "qc_fl')
+    w2 = RunWriter(tmp_path, "RUN_T2", manifest)
+    assert w2.append_measurement(rec) is False
+    assert w2.append_measurement({"point_id": "P002", "attempt": 0,
+                                  "qc_flag": "OK", "synthetic": True}) is True
+    lines = (tmp_path / "RUN_T2" / "measurements.jsonl").read_text().splitlines()
+    assert len(lines) == 2 and all(json.loads(x) for x in lines)
+
+
+def test_reconstruct_resume_degraded_skip_old_format(tmp_path):
+    """确定性覆盖：旧格式记录（无顶层 synthetic、checkpoint 无降级列表）
+    也能重建已完成/降级/跳过；checkpoint 与日志不一致时以日志为准。"""
+    from collector.traceability import reconstruct_resume
+    run = tmp_path / "RUN_OLD"
+    run.mkdir()
+    recs = [
+        {"point_id": "P001", "attempt": 0, "qc_flag": "OK"},
+        {"point_id": "P002", "attempt": 1, "qc_flag": "DEGRADED"},
+        {"point_id": "P003", "attempt": 2, "qc_flag": "SKIP",
+         "skip_reason": "SETTLE_TIMEOUT"},
+        {"point_id": "P002", "attempt": 2, "qc_flag": "OK"},  # 重复最终记录
+    ]
+    (run / "measurements.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in recs) + "\n")
+    # 旧 checkpoint：无 degraded_point_ids，且 next 指针与日志不一致。
+    (run / "checkpoint.json").write_text(json.dumps({
+        "run_id": "RUN_OLD", "next_point_index": 1,
+        "completed_point_ids": ["P001"], "skipped_point_ids": []}))
+    st = reconstruct_resume(run, ["P001", "P002", "P003", "P004"])
+    assert st["completed_point_ids"] == ["P001", "P002"]
+    assert st["degraded_point_ids"] == ["P002"]
+    assert st["skipped_point_ids"] == ["P003"]
+    assert st["skip_reasons"] == {"P003": "SETTLE_TIMEOUT"}
+    assert st["next_point_index"] == 3
+    assert st["final_outcomes"]["P002"] == "DEGRADED"  # 首条最终记录为准
+
+
+def test_writer_preserves_manifest_traceability_on_resume(tmp_path):
+    m1 = {"run_id": "RUN_T3", "task_id": "T1",
+          "traceability": {"code": {"commit": "abc123"}},
+          "planned_points": [{"point_id": "P001"}],
+          "created_at_utc": "2026-12-12T00:00:00.000Z"}
+    RunWriter(tmp_path, "RUN_T3", m1)
+    m2 = dict(m1, traceability={"code": {"commit": "different"}},
+              created_at_utc="2026-12-12T01:00:00.000Z")
+    w = RunWriter(tmp_path, "RUN_T3", m2)
+    assert w.manifest["traceability"]["code"]["commit"] == "abc123"
+    assert w.manifest["created_at_utc"] == "2026-12-12T00:00:00.000Z"
+
+
+# -- 2026-12-12 下一单：断点续跑全程统计（events.jsonl）--
+
+def test_statistics_events_dedup_replay_and_hand_calc(tmp_path):
+    """中断前/后各有重试与不同停稳样本；重放同事件不重计；
+    全程 P95 按既有定义对合并样本一次计算（手算对照）。"""
+    manifest = {"run_id": "RUN_STATS", "task_id": "T1"}
+    w = RunWriter(tmp_path, "RUN_STATS", manifest)
+    # 中断前一段：1 笔重试、停稳样本 1.0 / 2.0 墙钟秒。
+    r1 = w.append_event({"event_type": "retry", "point_id": "P001",
+                         "attempt": 0, "reason": "DRIFT", "will_retry": True,
+                         "counts_toward": "retries_total"})
+    w.append_event({"event_type": "settle_sample", "point_id": "P001",
+                    "attempt": 1, "outcome": "passed",
+                    "duration_wall_s": 1.0, "duration_unit": "wall_second"})
+    w.append_event({"event_type": "settle_sample", "point_id": "P002",
+                    "attempt": 0, "outcome": "passed",
+                    "duration_wall_s": 2.0, "duration_unit": "wall_second"})
+    # 模拟进程中断后恢复：新 writer 载入已有事件，序号续增。
+    w2 = RunWriter(tmp_path, "RUN_STATS", manifest)
+    assert w2.statistics_summary()["retries_total"] == 1
+    assert w2.statistics_summary()["settle_sample_count"] == 2
+    # 中断后一段：再 1 笔重试、停稳样本 4.0 / 8.0。
+    w2.append_event({"event_type": "retry", "point_id": "P003",
+                     "attempt": 0, "reason": "SETTLE_TIMEOUT",
+                     "will_retry": True, "counts_toward": "retries_total"})
+    w2.append_event({"event_type": "settle_sample", "point_id": "P003",
+                     "attempt": 1, "outcome": "passed",
+                     "duration_wall_s": 4.0, "duration_unit": "wall_second"})
+    w2.append_event({"event_type": "settle_sample", "point_id": "P004",
+                     "attempt": 0, "outcome": "passed",
+                     "duration_wall_s": 8.0, "duration_unit": "wall_second"})
+    # 同事件重放（同 event_id 原样再 append）不重计、不重复落盘。
+    assert w2.append_event(dict(r1)) is None
+    # 再次恢复（重复恢复）统计不变。
+    w3 = RunWriter(tmp_path, "RUN_STATS", manifest)
+    stats = w3.statistics_summary()
+    # 手算：重试 2 笔；样本 [1,2,4,8] 升序，ceil(0.95*4)-1=3 → 8.0。
+    assert stats["retries_total"] == 2
+    assert stats["settle_sample_count"] == 4
+    assert stats["settle_times_wall_s"] == [1.0, 2.0, 4.0, 8.0]
+    assert stats["settle_p95_s"] == 8.0
+    assert stats["settle_p95_unit"] == "wall_second"
+    assert stats["statistics_complete"] is True
+    # 事件标识稳定且唯一（含 3 次 session_started）。
+    ids = [e["event_id"] for e in w3.events]
+    assert len(ids) == len(set(ids))
+
+
+def test_statistics_legacy_run_marked_incomplete(tmp_path):
+    """旧 run 无事件日志：标统计不完整、保留可用部分，不补猜；
+    标记随会话事件持久化，后续恢复仍不误报完整。"""
+    from collector.traceability import reconstruct_resume
+    run = tmp_path / "RUN_LEGACY"
+    run.mkdir()
+    (run / "measurements.jsonl").write_text(json.dumps(
+        {"point_id": "P001", "attempt": 1, "qc_flag": "OK"}) + "\n")
+    (run / "run_manifest.json").write_text(json.dumps(
+        {"run_id": "RUN_LEGACY", "task_id": "T1"}))
+    st = reconstruct_resume(run, ["P001", "P002"])
+    assert st["statistics"]["statistics_complete"] is False
+    assert "legacy_run_without_event_log" in \
+        st["statistics"]["statistics_incomplete_reasons"]
+    assert st["statistics"]["retries_total"] == 0  # 可用部分，不补猜
+    # 以新代码恢复旧 run 后再恢复一次：不完整标记不丢失。
+    manifest = {"run_id": "RUN_LEGACY", "task_id": "T1"}
+    w = RunWriter(tmp_path, "RUN_LEGACY", manifest)
+    assert w.statistics_summary()["statistics_complete"] is False
+    w.append_event({"event_type": "retry", "point_id": "P002", "attempt": 0,
+                    "reason": "DRIFT", "will_retry": True,
+                    "counts_toward": "retries_total"})
+    w2 = RunWriter(tmp_path, "RUN_LEGACY", manifest)
+    stats = w2.statistics_summary()
+    assert stats["retries_total"] == 1  # 续跑段可用部分保留
+    assert stats["statistics_complete"] is False
+    assert "legacy_run_without_event_log" in \
+        stats["statistics_incomplete_reasons"]
+
+
+def test_statistics_torn_tail_and_seq_gap_incomplete(tmp_path):
+    """撕裂尾行截断并标不完整；seq 缺口标不完整，已确认部分保留。"""
+    from collector.traceability import summarize_statistics
+    manifest = {"run_id": "RUN_TORN", "task_id": "T1"}
+    w = RunWriter(tmp_path, "RUN_TORN", manifest)
+    w.append_event({"event_type": "retry", "point_id": "P001", "attempt": 0,
+                    "reason": "DRIFT", "will_retry": True,
+                    "counts_toward": "retries_total"})
+    with (tmp_path / "RUN_TORN" / "events.jsonl").open("a") as fh:
+        fh.write('{"event_type": "retry", "point_id": "P002", "attem')
+    w2 = RunWriter(tmp_path, "RUN_TORN", manifest)
+    stats = w2.statistics_summary()
+    assert stats["retries_total"] == 1
+    assert stats["statistics_complete"] is False
+    assert "event_log_torn_tail_truncated" in \
+        stats["statistics_incomplete_reasons"]
+    # seq 缺口（断档）：纯函数口径同样标不完整。
+    gap = summarize_statistics([
+        {"event_id": "R:evt-000000", "seq": 0,
+         "event_type": "session_started"},
+        {"event_id": "R:evt-000002", "seq": 2, "event_type": "retry",
+         "point_id": "P001", "attempt": 0}])
+    assert gap["retries_total"] == 1
+    assert gap["statistics_complete"] is False
+    assert "event_seq_gap" in gap["statistics_incomplete_reasons"]

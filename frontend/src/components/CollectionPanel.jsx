@@ -4,7 +4,7 @@ import { api } from '../api/client';
 export const RUN_STATES = {
   AUTH_PENDING: '等待授权', REJECTED: '授权拒绝', RUNNING: '运行中', PLANNING: '规划中',
   LOWERING: '降杆中', MOVING: '移动中', ALIGNING: '对齐中', COLLECTING: '采集中', NEXT_POINT: '切换点位',
-  COMPLETED: '已完成', CANCELLED: '已取消', FAILED: '失败',
+  COMPLETED: '已完成', CANCELLED: '已取消', FAILED: '失败', DECISION: '决策事件',
 };
 const cars = ['ugv_01', 'ugv_02'];
 const emptyPair = () => ({ ugv_01: '', ugv_02: '' });

@@ -164,19 +164,41 @@ function createCoopBeam(pairMode = false) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-  sprite.scale.set(pairMode ? 2.13 : 1.65, pairMode ? 0.36 : 0.46, 1);
+  sprite.scale.set(pairMode ? 1.72 : 1.32, pairMode ? 0.29 : 0.37, 1);
 
   const group = new THREE.Group();
   group.add(line, sprite);
   const cones = [];
+  // 精修：射线管化加粗（LineBasicMaterial 线宽恒 1px，投影/截图几乎不可见）。
+  // 28 段圆柱池：LoS 全显绿实线，NLoS 红白相间虚线段；外加一层低透明辉光管。
+  const beamSegs = [];
+  let beamGlow = null;
+  if (pairMode) {
+    const segGeo = new THREE.CylinderGeometry(0.042, 0.042, 1, 10, 1, true);
+    const segMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.96, depthTest: false });
+    for (let i = 0; i < 28; i += 1) {
+      const seg = new THREE.Mesh(segGeo, segMat);
+      seg.renderOrder = 18;
+      seg.frustumCulled = false;
+      beamSegs.push(seg);
+      group.add(seg);
+    }
+    beamGlow = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.105, 0.105, 1, 12, 1, true),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.16, depthTest: false, depthWrite: false }),
+    );
+    beamGlow.renderOrder = 17;
+    beamGlow.frustumCulled = false;
+    group.add(beamGlow);
+  }
   if (pairMode) {
     group.name = 'PairAlignmentBeam';
     // The antenna anchor's local +X is the radiating face normal.
-    const coneGeometry = new THREE.ConeGeometry(0.25, 1, 24, 1, true);
+    const coneGeometry = new THREE.ConeGeometry(0.17, 1, 24, 1, true);
     coneGeometry.rotateZ(Math.PI / 2).translate(0.5, 0, 0);
     const coneMaterial = new THREE.MeshBasicMaterial({
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.08,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -209,6 +231,25 @@ function createCoopBeam(pairMode = false) {
       cones[0].material.color.copy(material.color);
     }
 
+    if (pairMode && beamSegs.length) {
+      const a = new THREE.Vector3(p1[0], p1[1], p1[2]);
+      const b = new THREE.Vector3(p2[0], p2[1], p2[2]);
+      const dir = b.clone().sub(a);
+      const len = Math.max(dir.length(), 1e-4);
+      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().divideScalar(len));
+      const segLen = len / beamSegs.length;
+      beamSegs.forEach((seg, i) => {
+        seg.visible = !dashed || i % 2 === 0;
+        seg.material.color.setHex(colorHex);
+        seg.position.copy(a).addScaledVector(dir, (i + 0.5) / beamSegs.length);
+        seg.quaternion.copy(quat);
+        seg.scale.set(1, segLen * (dashed ? 0.92 : 1.02), 1);
+      });
+      beamGlow.material.color.setHex(colorHex);
+      beamGlow.position.copy(a).addScaledVector(dir, 0.5);
+      beamGlow.quaternion.copy(quat);
+      beamGlow.scale.set(1, len, 1);
+    }
     sprite.position.set((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 + (pairMode ? 0.64 : 0.34), (p1[2] + p2[2]) / 2);
     const label = extra?.label ?? `${distM.toFixed(1)} m${isWarn ? ' !' : ''}`;
     const key = `${label}|${colorHex}|${dashed}`;
@@ -245,12 +286,183 @@ function createCoopBeam(pairMode = false) {
   return { group, update, cones, setBadgeVisible };
 }
 
+
+// 第 4 步遮挡交点标记：位置/顶高只用后端 blockers 明细，前端不做射线求交。
+// 红色脉冲圈 + 叉 + 竖线（地面→顶高）+ 小标签；LoS 时整组隐藏自动消失。
+function createBlockerMarker() {
+  const group = new THREE.Group();
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xdc2626, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthTest: false,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.24, 28), ringMat);
+  ring.renderOrder = 20;
+  const crossMat = new THREE.LineBasicMaterial({ color: 0xdc2626, depthTest: false, transparent: true, opacity: 0.95 });
+  const crossGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-0.22, -0.22, 0), new THREE.Vector3(0.22, 0.22, 0),
+    new THREE.Vector3(-0.22, 0.22, 0), new THREE.Vector3(0.22, -0.22, 0),
+  ]);
+  const cross = new THREE.LineSegments(crossGeo, crossMat);
+  cross.renderOrder = 21;
+  const stemGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0),
+  ]);
+  const stem = new THREE.Line(stemGeo, new THREE.LineDashedMaterial({
+    color: 0xdc2626, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.75, depthTest: false,
+  }));
+  stem.renderOrder = 19;
+  const topTick = new THREE.Mesh(
+    new THREE.BoxGeometry(0.34, 0.035, 0.035),
+    new THREE.MeshBasicMaterial({ color: 0xdc2626, depthTest: false, transparent: true, opacity: 0.9 }),
+  );
+  topTick.renderOrder = 20;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 300; canvas.height = 56;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  label.scale.set(1.28, 0.24, 1);
+  label.renderOrder = 22;
+  group.add(ring, cross, stem, topTick, label);
+  group.visible = false;
+
+  let lastText = '';
+  const update = (blocker, nowMs, camera) => {
+    // 后端坐标 (x, y, z-up) → Three (x, z, y)
+    group.position.set(blocker.x, blocker.z, blocker.y);
+    const topY = blocker.top_z - blocker.z;
+    stem.scale.set(1, Math.max(0.01, blocker.z), 1);
+    stem.position.set(0, -blocker.z, 0);
+    stem.computeLineDistances();
+    topTick.position.set(0, topY, 0);
+    label.position.set(0, Math.max(topY, 0) + 0.12, 1.15);
+    const pulse = 1 + 0.16 * Math.sin(nowMs * 0.006);
+    ring.scale.setScalar(pulse);
+    if (camera) {
+      ring.quaternion.copy(camera.quaternion);
+      cross.quaternion.copy(camera.quaternion);
+    }
+    const text = `遮挡交点 · ${blocker.label} · 顶高 ${Number(blocker.top_z).toFixed(2)} m`;
+    if (text !== lastText) {
+      lastText = text;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'rgba(185, 28, 28, 0.92)';
+      ctx.beginPath(); ctx.roundRect(3, 5, canvas.width - 6, 46, 11); ctx.fill();
+      ctx.strokeStyle = '#fca5a5'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 21px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, canvas.width / 2, 29, canvas.width - 18);
+      tex.needsUpdate = true;
+    }
+    group.visible = true;
+  };
+  return { group, update, hide: () => { group.visible = false; } };
+}
+
+// 热力图/候选点图层（第 5 步实现，复用第 4 步预留注册表与网格契约）：
+// 数据契约：后端下发规则网格 [{x, y, snr_db, los_status, walkable}]
+// （后端批量计算，前端只按门限分档着色，不重复链路公式），坐标系与
+// 场景 JSON 一致 (x, y, z-up)。候选点为后端评分表 Top 候选+选中点。
+function heatmapColor(snr, trigger, recovery) {
+  if (snr > recovery) return new THREE.Color(0x22c55e);
+  if (snr >= trigger) return new THREE.Color(0xa3e635);
+  if (snr >= 40) return new THREE.Color(0xf59e0b);
+  return new THREE.Color(0xef4444);
+}
+
+function createLayerRegistry(scene) {
+  const layers = {};
+  for (const name of ['beam', 'trail', 'blockers', 'heatmap', 'candidates']) {
+    const group = new THREE.Group();
+    group.name = `Layer:${name}`;
+    layers[name] = { group, visible: name !== 'heatmap' && name !== 'candidates' };
+    group.visible = layers[name].visible;
+    scene.add(group);
+  }
+  const clearGroup = (group) => {
+    while (group.children.length) {
+      const child = group.children.pop();
+      child.geometry?.dispose?.();
+      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose?.());
+      else child.material?.dispose?.();
+      group.remove(child);
+    }
+  };
+  return {
+    layers,
+    setVisible(name, visible) {
+      if (layers[name]) { layers[name].visible = visible; layers[name].group.visible = visible; }
+    },
+    setHeatmapLayer(grid) {
+      const group = layers.heatmap.group;
+      clearGroup(group);
+      if (!grid?.cells?.length) return;
+      const cells = grid.cells.filter((c) => c.walkable);
+      if (!cells.length) return;
+      const step = grid.step_m || 1.0;
+      const geo = new THREE.PlaneGeometry(step * 0.96, step * 0.96);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        transparent: true, opacity: 0.5, depthWrite: false,
+      });
+      const mesh = new THREE.InstancedMesh(geo, mat, cells.length);
+      const dummy = new THREE.Object3D();
+      cells.forEach((cell, i) => {
+        dummy.position.set(cell.x, 0.04, cell.y);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        mesh.setColorAt(i, heatmapColor(
+          cell.snr_db, grid.trigger_snr_db ?? 60, grid.recovery_snr_db ?? 65));
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.renderOrder = 2;
+      group.add(mesh);
+    },
+    setCandidateLayer(points, selected) {
+      const group = layers.candidates.group;
+      clearGroup(group);
+      const isSelected = (pt) => selected
+        && Math.abs(pt.x - selected.x) < 1e-6 && Math.abs(pt.y - selected.y) < 1e-6;
+      for (const pt of points || []) {
+        const sel = isSelected(pt);
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(sel ? 0.55 : 0.34, sel ? 0.72 : 0.44, 40),
+          new THREE.MeshBasicMaterial({
+            color: sel ? 0x16a34a : 0x7c3aed, transparent: true,
+            opacity: sel ? 0.95 : 0.75, depthWrite: false, side: THREE.DoubleSide,
+          }));
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(pt.x, 0.06, pt.y);
+        ring.renderOrder = 3;
+        group.add(ring);
+        const dot = new THREE.Mesh(
+          new THREE.SphereGeometry(sel ? 0.2 : 0.12, 18, 14),
+          new THREE.MeshBasicMaterial({ color: sel ? 0x16a34a : 0x7c3aed }));
+        dot.position.set(pt.x, sel ? 0.55 : 0.35, pt.y);
+        group.add(dot);
+        if (sel) {
+          const beam = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.05, 0.05, 1.6, 10),
+            new THREE.MeshBasicMaterial({
+              color: 0x16a34a, transparent: true, opacity: 0.55, depthWrite: false,
+            }));
+          beam.position.set(pt.x, 0.85, pt.y);
+          group.add(beam);
+        }
+      }
+    },
+  };
+}
+
 const SceneViewport = React.memo(function SceneViewport({
   sceneData,
   liveTelemetryRef,
   subscribeTelemetry,
   obstacles,
-  viewMode, // '3D' | '2D' | 'OBSERVE'
+  viewMode, // 'COMM' 通信观察 | '3D' 全景 | '2D' 地图 | 'OBSERVE' 跟随
   onViewModeChange,
   activeFloor, // floor_idx or 'ALL'
   selectedTerminal = 'ugv_01',
@@ -261,9 +473,14 @@ const SceneViewport = React.memo(function SceneViewport({
   focusRequest = null,
   onMapClick,
   onFloorChange,
+  heatmapData = null,
+  heatmapVisible = false,
+  candidatePoints = null,
+  selectedCandidate = null,
 }) {
   const is2D = viewMode === '2D';
   const observing = viewMode === 'OBSERVE';
+  const commView = viewMode === 'COMM';
   const obstacleKey = JSON.stringify(obstacles || []);
 
   const [cutaway, setCutaway] = useState(true);
@@ -273,6 +490,8 @@ const SceneViewport = React.memo(function SceneViewport({
   // 3D 聚焦的终端（点「聚焦 ugv_01/ugv_02」后）：链路 HUD 只在聚焦/跟随下显示，
   // 全景下不显示；用户一拖动镜头即取消聚焦。
   const [focusedId, setFocusedId] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
   // 链路 HUD 的两个 DOM 芯片（ugv_01 / ugv_02 头顶），由渲染循环直接定位，不走 React 重渲染。
   const linkHudElsRef = useRef({});
   // P2-1：2D 房间名标签的 DOM 元素与列表，同样由渲染循环按正交相机投影定位。
@@ -401,6 +620,9 @@ const SceneViewport = React.memo(function SceneViewport({
     observeAutoCutaway,
     enhanced,
     focusedId,
+    heatmapData,
+    heatmapVisible,
+    candidatePoints,
   };
 
   const threeRef = useRef(null);
@@ -408,7 +630,7 @@ const SceneViewport = React.memo(function SceneViewport({
   // Trigger smooth camera fly-to (automatically cancelled if user drags/zooms)
   const flyTo = (camPos, targetPos) => {
     const t = threeRef.current;
-    if (!t || stateRef.current.viewMode !== '3D') return;
+    if (!t || !['3D', 'COMM'].includes(stateRef.current.viewMode)) return;
     t.flyAnim = {
       startPos: t.perspCam.position.clone(),
       startTarget: t.controls.target.clone(),
@@ -425,7 +647,7 @@ const SceneViewport = React.memo(function SceneViewport({
     const span = Math.max(sd.width, sd.height);
     // Clean 3/4 architectural sandbox vantage point framing full map including west spawns
     return {
-      pos: new THREE.Vector3(cx - span * 0.08, span * 0.68, cy + span * 0.8),
+      pos: new THREE.Vector3(cx - span * 0.06, span * 0.5, cy + span * 0.6),
       target: new THREE.Vector3(cx, 0.6, cy),
     };
   };
@@ -443,14 +665,53 @@ const SceneViewport = React.memo(function SceneViewport({
     }
   };
 
+  // 通信观察取景：双车中点为中心，距离随双车间距缩放，
+  // 保证双车、天线、两者之间的障碍物与射线同框。
+  const getCommCamera = () => {
+    const sd = stateRef.current.sceneData;
+    const vs1 = threeRef.current?.visualStates?.ugv_01;
+    const vs2 = threeRef.current?.visualStates?.ugv_02;
+    let cx = sd ? sd.width / 2 : 20;
+    let cy = sd ? sd.height / 2 : 7.5;
+    let span = 6;
+    const sp1 = sd?.spawns?.ugv_01;
+    const sp2 = sd?.spawns?.ugv_02;
+    const p1 = vs1 ? vs1.pose : sp1;
+    const p2 = vs2 ? vs2.pose : sp2;
+    if (p1 && p2) {
+      cx = (p1.x + p2.x) / 2;
+      cy = (p1.y + p2.y) / 2;
+      span = Math.max(3.5, Math.hypot(p1.x - p2.x, p1.y - p2.y));
+    }
+    const target = new THREE.Vector3(cx, 0.65, cy);
+    const pos = new THREE.Vector3(
+      cx - span * 0.2 - 0.7,
+      span * 1.34 + 4.6,
+      cy + span * 0.88 + 3.2,
+    );
+    return { pos, target };
+  };
+
   const handleFocusOverview = () => {
     const sd = stateRef.current.sceneData;
     if (!sd) return;
     setFocusedId(null);
-    if (stateRef.current.viewMode === 'OBSERVE') {
+    if (stateRef.current.viewMode !== '3D') {
+      // 切到全景后由相机 effect 自动拉远到全景机位（修复旧版不拉远）。
       onViewModeChange?.('3D');
+      return;
     }
     const { pos, target } = getOverviewCamera(sd);
+    flyTo(pos, target);
+  };
+
+  const handleFocusComm = () => {
+    setFocusedId(null);
+    if (stateRef.current.viewMode !== 'COMM') {
+      onViewModeChange?.('COMM');
+      return;
+    }
+    const { pos, target } = getCommCamera();
     flyTo(pos, target);
   };
 
@@ -527,6 +788,7 @@ const SceneViewport = React.memo(function SceneViewport({
       model.root.visible = false;
       scene.add(model.root);
       const statusTag = model.root.children.find((child) => child.isSprite);
+      if (statusTag) statusTag.userData.baseScale = statusTag.scale.clone();
       return { id, model, isUgv, color, statusTag };
     });
     const models = Object.fromEntries(robotDefs.map(({ id, model }) => [id, model]));
@@ -555,6 +817,10 @@ const SceneViewport = React.memo(function SceneViewport({
     const coopBeam = createCoopBeam();
     const pairBeam = createCoopBeam(true);
     pathGroup.add(coopBeam.group, pairBeam.group);
+    // 图层注册表（热力图/候选点仅预留）+ 遮挡交点标记池。
+    const layerRegistry = createLayerRegistry(scene);
+    const blockerMarkers = Array.from({ length: 8 }, () => createBlockerMarker());
+    blockerMarkers.forEach((m) => layerRegistry.layers.blockers.group.add(m.group));
     const pairAnchors = [ugv.beamAnchor, models.ugv_02.beamAnchor];
     pairAnchors.forEach((anchor, index) => { anchor.name = `PairAntenna${index + 1}`; });
 
@@ -621,10 +887,17 @@ const SceneViewport = React.memo(function SceneViewport({
 
     // Cancel camera fly-to as soon as user starts interacting manually
     const onControlStart = () => {
-      if (threeRef.current) threeRef.current.flyAnim = null;
+      if (threeRef.current) {
+        threeRef.current.flyAnim = null;
+        threeRef.current.userInteracting = true;
+      }
       setFocusedId(null);
     };
+    const onControlEnd = () => {
+      if (threeRef.current) threeRef.current.userInteracting = false;
+    };
     controls.addEventListener('start', onControlStart);
+    controls.addEventListener('end', onControlEnd);
 
     const raycaster = new THREE.Raycaster();
     let pointerDownPos = null;
@@ -738,6 +1011,8 @@ const SceneViewport = React.memo(function SceneViewport({
       draftGroup,
       floorGroups: {},
       pathBuffers,
+      layerRegistry,
+      blockerMarkers,
       models,
       visualStates,
       flyAnim: null,
@@ -841,7 +1116,7 @@ const SceneViewport = React.memo(function SceneViewport({
       const liveSnap = liveTelRef.current?.current;
       const rawTel = liveSnap?.terminals;
       const cs = liveSnap?.coopState;
-      const pair = liveSnap?.alignment;
+      const pair = liveSnap?.linkState ?? liveSnap?.alignment;
       const renderT = clockSync.offset !== null ? now - clockSync.offset - BUFFER_DELAY_MS : now;
 
       // 1. Time-buffered smooth interpolation for robots + fixed-buffer trail/plan updates
@@ -988,8 +1263,8 @@ const SceneViewport = React.memo(function SceneViewport({
             ? `NLoS · SNR ${snrText} dB · ${gradeText}`
             : `${pair.distance_3d_m.toFixed(1)} m · SNR ${snrText} dB · ${gradeText}`,
         });
-        pairBeam.setBadgeVisible(mode !== 'OBSERVE');
-        const length = Math.min(pair.distance_3d_m * 0.42, 3.2);
+        pairBeam.setBadgeVisible(mode === '3D' || mode === '2D');
+        const length = Math.min(pair.distance_3d_m * 0.3, 2.2);
         pairBeam.cones.forEach((cone, index) => {
           cone.visible = mode !== '2D' && length > 0;
           if (!cone.visible) return;
@@ -1000,6 +1275,12 @@ const SceneViewport = React.memo(function SceneViewport({
       } else {
         pairBeam.group.visible = false;
       }
+      // 遮挡交点标记：后端 blockers 明细驱动，LoS（空列表）自动消失。
+      const blockers = pairVisible ? (pair.blockers || []) : [];
+      t.blockerMarkers?.forEach((marker, i) => {
+        if (i < blockers.length) marker.update(blockers[i], now, mode === '2D' ? orthoCam : perspCam);
+        else marker.hide();
+      });
 
       // 2. Camera mode update (OBSERVE third-person / 3D Orbit / 2D Ortho)
       const shadowInterval = isEnhanced ? 60 : 90;
@@ -1014,6 +1295,17 @@ const SceneViewport = React.memo(function SceneViewport({
         // OBSERVE 时隐藏全部 3D 浮标，跟随终端的信息改由右上角 DOM 芯片显示。
         // 3D 全景 / 2D 俯视不受影响，浮标保持原样。
         statusTag.visible = mode !== 'OBSERVE';
+        if (statusTag.visible && statusTag.userData.baseScale && visualStates[id]) {
+          // 浮标随相机距离缩放并封顶，近景不再占画面大比例（旧版固定世界尺寸过大）。
+          const vs = visualStates[id];
+          const cam = mode === '2D' ? orthoCam : perspCam;
+          const dist = cam.position.distanceTo(
+            new THREE.Vector3(vs.pose.x, (vs.pose.z || 0) + 1, vs.pose.y));
+          const k = THREE.MathUtils.clamp(dist / 26, 0.42, 1.0);
+          statusTag.scale.set(
+            statusTag.userData.baseScale.x * k,
+            statusTag.userData.baseScale.y * k, 1);
+        }
         if (canCheckShadow) {
           const visual = visualStates[id];
           const prev = shadowStates.get(id);
@@ -1058,7 +1350,33 @@ const SceneViewport = React.memo(function SceneViewport({
           onAutoCutawayChange: setObserveAutoCutaway,
         });
       } else {
-        if (t.flyAnim && mode === '3D') {
+        if (mode === 'COMM' && !t.flyAnim && !t.userInteracting
+            && visualStates.ugv_01 && visualStates.ugv_02) {
+          // 通信观察：平滑跟随双车中点，相机保持用户当前相对机位。
+          const mid = new THREE.Vector3(
+            (visualStates.ugv_01.pose.x + visualStates.ugv_02.pose.x) / 2,
+            1.0,
+            (visualStates.ugv_01.pose.y + visualStates.ugv_02.pose.y) / 2);
+          const delta = mid.clone().sub(controls.target).multiplyScalar(1 - Math.exp(-dt * 3));
+          if (delta.lengthSq() > 1e-8) {
+            controls.target.add(delta);
+            perspCam.position.add(delta);
+          }
+          // 精修：机位距离随双车间距自适应，保证双车始终同框（部署间距大时自动拉远）。
+          if (!t.userInteracting) {
+            const spanNow = Math.hypot(
+              visualStates.ugv_01.pose.x - visualStates.ugv_02.pose.x,
+              visualStates.ugv_01.pose.y - visualStates.ugv_02.pose.y);
+            const desiredDist = THREE.MathUtils.clamp(spanNow * 1.5 + 4.8, 10, 27);
+            const offset = perspCam.position.clone().sub(controls.target);
+            const curDist = offset.length();
+            if (curDist > 1e-4 && (desiredDist > curDist * 1.08 || curDist > desiredDist * 1.45)) {
+              const nextDist = curDist + (desiredDist - curDist) * (1 - Math.exp(-dt * 2.2));
+              perspCam.position.copy(controls.target).addScaledVector(offset.divideScalar(curDist), nextDist);
+            }
+          }
+        }
+        if (t.flyAnim && (mode === '3D' || mode === 'COMM')) {
           const prog = Math.min(1, (now - t.flyAnim.startTime) / t.flyAnim.duration);
           const ease = 1 - Math.pow(1 - prog, 3);
           perspCam.position.lerpVectors(t.flyAnim.startPos, t.flyAnim.endPos, ease);
@@ -1112,7 +1430,7 @@ const SceneViewport = React.memo(function SceneViewport({
 
       // 3. Link HUD chips (A5)：只在 OBSERVE 跟随 / 3D 聚焦下显示，全景和 2D 下不显示。
       // 芯片直接定位到终端头顶（投影到屏幕），字小，不用 3D billboard。
-      const showLinkHud = mode !== '2D' && Boolean(pair) && (mode === 'OBSERVE' || Boolean(stateRef.current.focusedId));
+      const showLinkHud = mode !== '2D' && Boolean(pair) && (mode === 'OBSERVE' || mode === 'COMM' || Boolean(stateRef.current.focusedId));
       const hudTextDue = now - lastHudTextAt > 500;
       // 顶部避让：.hud-link-tag 用 translate(-50%,-100%) 贴在终端头顶，终端靠近
       // 画面顶部时标签会飘进左上角按钮条（.hud-top-left）；量出按钮条在视口内的
@@ -1128,44 +1446,42 @@ const SceneViewport = React.memo(function SceneViewport({
           bottom: bRect.bottom - cRect.top,
         };
       }
-      for (const id of ['ugv_01', 'ugv_02']) {
-        const el = linkHudElsRef.current[id];
-        if (!el) continue;
-        const vs = visualStates[id];
-        if (!showLinkHud || !vs) {
-          if (el.style.display !== 'none') el.style.display = 'none';
-          continue;
-        }
-        tmpHudPos.set(vs.pose.x, (vs.pose.z || 0) + Math.max(0.8, vs.lift_height) + 0.55, vs.pose.y);
-        tmpHudPos.project(camera);
-        if (tmpHudPos.z > 1 || tmpHudPos.z < -1) {
-          el.style.display = 'none';
-          continue;
-        }
-        const w = container.clientWidth;
-        const h = container.clientHeight;
-        const x = (tmpHudPos.x * 0.5 + 0.5) * w;
-        let y = (-tmpHudPos.y * 0.5 + 0.5) * h;
-        if (x < -60 || x > w + 60 || y < -24 || y > h + 24) {
-          el.style.display = 'none';
-          continue;
-        }
-        if (hudBar) {
-          // 标签高约 22px（translate -100% 后顶边在 y-22）；半宽按 110px 估
-          // （文字“SNR 62 dB · 优 · 速率已封顶”约 170px），与按钮条横向
-          // 重叠且顶边会撞进按钮条时，下压到按钮条底部 + 6px 之下。
-          const tagH = 22;
-          const tagHalfW = 110;
-          const overlapsX = x + tagHalfW > hudBar.left && x - tagHalfW < hudBar.right;
-          if (overlapsX && y - tagH < hudBar.bottom + 6) {
-            y = hudBar.bottom + 6 + tagH;
+      // 精修：双端重复 SNR 浮标合并为射线中点单浮标（LoS/NLoS + SNR + 等级）。
+      {
+        const el = linkHudElsRef.current.ugv_01;
+        const other = linkHudElsRef.current.ugv_02;
+        if (other && other.style.display !== 'none') other.style.display = 'none';
+        const v1 = visualStates.ugv_01;
+        const v2 = visualStates.ugv_02;
+        if (el && showLinkHud && v1 && v2) {
+          tmpHudPos.set(
+            (v1.pose.x + v2.pose.x) / 2,
+            Math.max(v1.lift_height || 0.8, v2.lift_height || 0.8) + 1.0,
+            (v1.pose.y + v2.pose.y) / 2);
+          tmpHudPos.project(camera);
+          const w = container.clientWidth;
+          const h = container.clientHeight;
+          const x = (tmpHudPos.x * 0.5 + 0.5) * w;
+          let y = (-tmpHudPos.y * 0.5 + 0.5) * h;
+          if (tmpHudPos.z > 1 || tmpHudPos.z < -1 || x < -60 || x > w + 60 || y < -24 || y > h + 24) {
+            el.style.display = 'none';
+          } else {
+            if (hudBar) {
+              const tagH = 22;
+              const tagHalfW = 110;
+              const overlapsX = x + tagHalfW > hudBar.left && x - tagHalfW < hudBar.right;
+              if (overlapsX && y - tagH < hudBar.bottom + 6) y = hudBar.bottom + 6 + tagH;
+            }
+            el.style.display = 'block';
+            el.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+            if (hudTextDue) {
+              const snr = pair.snr_db == null ? '—' : pair.snr_db.toFixed(1);
+              el.textContent = `${pair.los_status || ''} · SNR ${snr} dB · ${pair.link_grade || '—'}`;
+              el.style.background = pair.los_status === 'NLoS' ? 'rgba(185,28,28,0.92)' : 'rgba(15,118,110,0.92)';
+            }
           }
-        }
-        el.style.display = 'block';
-        el.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-        if (hudTextDue) {
-          const snr = pair.snr_db == null ? '—' : pair.snr_db.toFixed(0);
-          el.textContent = `SNR ${snr} dB · ${pair.link_grade || '—'} · 速率已封顶`;
+        } else if (el && el.style.display !== 'none') {
+          el.style.display = 'none';
         }
       }
       if (hudTextDue) lastHudTextAt = now;
@@ -1214,6 +1530,80 @@ const SceneViewport = React.memo(function SceneViewport({
         el.style.transform = `translate(-50%, -50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
       }
 
+      // 证据/调试可读的视口状态（相机机位与双车位姿，2 Hz 更新）。
+      if (now - (t._dbgAt || 0) > 500) {
+        t._dbgAt = now;
+        window.__vtsViewport = {
+          view_mode: mode,
+          camera_pos: camera.position.toArray().map((v) => +v.toFixed(2)),
+          controls_target: controls.target.toArray().map((v) => +v.toFixed(2)),
+          ugv_01: visualStates.ugv_01 ? [visualStates.ugv_01.pose.x, visualStates.ugv_01.pose.y] : null,
+          ugv_02: visualStates.ugv_02 ? [visualStates.ugv_02.pose.x, visualStates.ugv_02.pose.y] : null,
+          blockers: (pair?.blockers || []).length,
+          pair_visible: Boolean(pairVisible),
+          heatmap_cells: stateRef.current.heatmapData?.cells?.length || 0,
+          heatmap_visible: Boolean(stateRef.current.heatmapVisible
+            && stateRef.current.heatmapData),
+          candidates: stateRef.current.candidatePoints?.length || 0,
+        };
+      }
+      // 精修：通信观察/全景下，挡住双车车体/天线的非目标墙体视觉半透明
+      // （仅改材质透明度，不动场景几何/通信模型）；离开该机位自动恢复。
+      if (now - (t._fadeAt || 0) > 140) {
+        t._fadeAt = now;
+        const wantFade = (mode === 'COMM' || mode === '3D') && t.observeOccluders?.length;
+        const hitSet = new Set();
+        if (wantFade) {
+          if (!t._fadeRay) t._fadeRay = new THREE.Raycaster();
+          for (const id of ['ugv_01', 'ugv_02']) {
+            const vs = visualStates[id];
+            if (!vs) continue;
+            for (const ty of [0.42, Math.max(0.85, vs.lift_height || 0.8)]) {
+              const targetPt = new THREE.Vector3(vs.pose.x, (vs.pose.z || 0) + ty, vs.pose.y);
+              const dir = targetPt.clone().sub(perspCam.position);
+              const dist = dir.length();
+              t._fadeRay.set(perspCam.position, dir.divideScalar(dist));
+              t._fadeRay.near = 0.3;
+              t._fadeRay.far = dist - 0.55;
+              for (const h of t._fadeRay.intersectObjects(t.observeOccluders, false)) {
+                if (h.object.visible) hitSet.add(h.object);
+              }
+            }
+          }
+        }
+        t._fadedWalls = t._fadedWalls || new Set();
+        for (const mesh of [...t._fadedWalls]) {
+          if (!hitSet.has(mesh)) {
+            const orig = mesh.userData._fadeOrig;
+            if (orig) {
+              orig.mat.opacity = orig.opacity;
+              orig.mat.transparent = orig.transparent;
+              orig.mat.depthWrite = orig.depthWrite;
+              orig.mat.needsUpdate = true;
+              mesh.castShadow = orig.castShadow;
+              delete mesh.userData._fadeOrig;
+            }
+            t._fadedWalls.delete(mesh);
+          }
+        }
+        for (const mesh of hitSet) {
+          if (!t._fadedWalls.has(mesh) && mesh.material && !Array.isArray(mesh.material)) {
+            mesh.userData._fadeOrig = {
+              mat: mesh.material, opacity: mesh.material.opacity,
+              transparent: mesh.material.transparent, depthWrite: mesh.material.depthWrite,
+              castShadow: mesh.castShadow,
+            };
+            mesh.material.transparent = true;
+            mesh.material.opacity = 0.16;
+            mesh.material.depthWrite = false;
+            mesh.material.needsUpdate = true;
+            mesh.castShadow = false;
+            t._fadedWalls.add(mesh);
+            renderer.shadowMap.needsUpdate = true;
+          }
+        }
+        if (window.__vtsViewport) window.__vtsViewport.faded_walls = t._fadedWalls.size;
+      }
       renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(animate);
@@ -1223,6 +1613,7 @@ const SceneViewport = React.memo(function SceneViewport({
       unsubscribeTelemetry();
       ro.disconnect();
       controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('end', onControlEnd);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('wheel', handleWheel);
@@ -1333,28 +1724,35 @@ const SceneViewport = React.memo(function SceneViewport({
       t.perspCam.up.set(0, 1, 0);
       t.observeCtrl.reset();
       setObserveAutoCutaway(false);
-    } else {
+    } else if (viewMode === 'COMM') {
       t.activeCam = t.perspCam;
       t.perspCam.up.set(0, 1, 0);
       t.controls.object = t.perspCam;
       t.controls.enableRotate = true;
-      if (prevMode === 'OBSERVE' && !sceneChanged) {
-        const vs = t.visualStates[stateRef.current.selectedTerminal];
-        if (vs) {
-          t.controls.target.set(vs.pose.x, (vs.pose.z || 0) + 0.55, vs.pose.y);
-        }
+      const { pos, target } = getCommCamera();
+      if (firstLoad) {
         t.flyAnim = null;
+        t.perspCam.position.copy(pos);
+        t.controls.target.copy(target);
         t.controls.update();
       } else {
-        const { pos, target } = getOverviewCamera(sceneData);
-        if (firstLoad || modeChanged) {
-          t.flyAnim = null;
-          t.perspCam.position.copy(pos);
-          t.controls.target.copy(target);
-          t.controls.update();
-        } else {
-          flyTo(pos, target);
-        }
+        flyTo(pos, target);
+      }
+    } else {
+      // 3D 全景：从跟随/通信观察切入时自动拉远到全景机位
+      // （修复旧版相机停在近景、浮标巨大的问题）。
+      t.activeCam = t.perspCam;
+      t.perspCam.up.set(0, 1, 0);
+      t.controls.object = t.perspCam;
+      t.controls.enableRotate = true;
+      const { pos, target } = getOverviewCamera(sceneData);
+      if (firstLoad || sceneChanged) {
+        t.flyAnim = null;
+        t.perspCam.position.copy(pos);
+        t.controls.target.copy(target);
+        t.controls.update();
+      } else {
+        flyTo(pos, target);
       }
     }
   }, [sceneData, viewMode, observing]);
@@ -1390,6 +1788,22 @@ const SceneViewport = React.memo(function SceneViewport({
     }
     t.renderer.shadowMap.needsUpdate = true;
   }, [obstacleKey, activeFloor, is2D]);
+
+  // 第 5 步热力图/候选点图层：数据变化时重建，开关控制显隐。
+  useEffect(() => {
+    const t = threeRef.current;
+    if (!t?.layerRegistry) return;
+    t.layerRegistry.setHeatmapLayer(heatmapData);
+    t.layerRegistry.setVisible('heatmap', Boolean(heatmapVisible && heatmapData));
+    t.layerRegistry.setCandidateLayer(candidatePoints, selectedCandidate);
+    t.layerRegistry.setVisible('candidates',
+      Boolean(candidatePoints?.length));
+    if (window.__vtsViewport) {
+      window.__vtsViewport.heatmap_cells = heatmapData?.cells?.length || 0;
+      window.__vtsViewport.heatmap_visible = Boolean(heatmapVisible && heatmapData);
+      window.__vtsViewport.candidates = candidatePoints?.length || 0;
+    }
+  }, [heatmapData, heatmapVisible, candidatePoints, selectedCandidate]);
 
   // Update draft waypoints markers
   useEffect(() => {
@@ -1429,115 +1843,80 @@ const SceneViewport = React.memo(function SceneViewport({
       )}
 
       <div className="hud-top-left">
-        <div className="hud-card">
+        {/* 精修：视角切换只保留顶栏一份；沙盘左上只留场景名+低频菜单，
+            不再两排按钮遮内容。聚焦/剖切/画质/导出/楼层收进「更多」。 */}
+        <div className="hud-card hud-compact">
           <strong>{sceneData?.name || '加载中...'}</strong>
-          <div style={{ color: '#5a6d85', marginTop: 2 }}>
-            {observing
-              ? `第三人称跟随 (${selectedTerminal}) · 全身取景与路线前瞻 · 滚轮微调距离`
-              : viewMode === '2D'
-              ? '2D 地图调度视图 · 点击地图添加航点 · 滚轮缩放/右键平移'
-              : '3D 全景 · 左键旋转 / 右键贴地平移 / 点击选点'}
-          </div>
+          <span className="hud-mode-hint">
+            {observing ? `跟随 ${selectedTerminal}` : commView ? '通信观察' : viewMode === '2D' ? '2D 地图' : '3D 全景'}
+          </span>
+          {observing && Object.keys(TERMINALS).map((id) => (
+            <button key={id} aria-pressed={selectedTerminal === id}
+              className={selectedTerminal === id ? 'active' : ''}
+              onClick={() => onSelectTerminal?.(id)}>{id}</button>
+          ))}
+          <button type="button" aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
+            更多 {menuOpen ? '▴' : '▾'}
+          </button>
         </div>
-
-        {viewMode === '3D' && (
-          <div className="hud-card" style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-            <button onClick={handleFocusOverview}>全景</button>
-            {Object.keys(TERMINALS).map((id) => (
-              <button key={id} onClick={() => handleFocusRobot(id)}>聚焦 {id}</button>
-            ))}
-            <button onClick={() => onViewModeChange?.('OBSERVE')}>
-              观察 {selectedTerminal}
-            </button>
-            <span style={{ color: '#cbd5e1' }}>|</span>
-            <button className={cutaway ? 'active' : ''} onClick={() => setCutaway(true)}>
-              剖切矮墙(1.2m)
-            </button>
-            <button className={!cutaway ? 'active' : ''} onClick={() => setCutaway(false)}>
-              真实墙高
-            </button>
-          </div>
-        )}
-
-        {observing && (
-          <div className="hud-card" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            {Object.keys(TERMINALS).map((id) => (
-              <button
-                key={id}
-                aria-pressed={selectedTerminal === id}
-                className={selectedTerminal === id ? 'active' : ''}
-                onClick={() => onSelectTerminal?.(id)}
-              >
-                观察 {id}
-              </button>
-            ))}
-            <button onClick={() => onViewModeChange?.('3D')}>退出观察</button>
-            <span style={{ color: '#cbd5e1' }}>|</span>
-            <button className={cutaway ? 'active' : ''} onClick={() => setCutaway(true)}>
-              剖切矮墙(1.2m)
-            </button>
-            <button className={!cutaway ? 'active' : ''} onClick={() => setCutaway(false)}>
-              真实墙高
-            </button>
-            {observeAutoCutaway && !cutaway && (
-              <span
-                role="status"
-                style={{
-                  fontSize: 11,
-                  fontWeight: 600,
-                  color: '#0369a1',
-                  background: '#e0f2fe',
-                  padding: '2px 7px',
-                  borderRadius: 6,
-                }}
-              >
-                遮挡自动剖切中
-              </span>
+        {menuOpen && (
+          <div className="hud-card hud-menu">
+            {(viewMode === '3D' || commView) && (
+              <div className="hud-menu-row">
+                <span>聚焦</span>
+                {Object.keys(TERMINALS).map((id) => (
+                  <button key={id} onClick={() => { handleFocusRobot(id); setMenuOpen(false); }}>{id}</button>
+                ))}
+                <button onClick={() => { onViewModeChange?.('OBSERVE'); setMenuOpen(false); }}>
+                  观察 {selectedTerminal}
+                </button>
+              </div>
             )}
-          </div>
-        )}
-
-        {!is2D && (
-          <div className="hud-card" role="group" aria-label="渲染画质" style={{ display: 'flex', alignSelf: 'flex-start', gap: 5 }}>
-            <button aria-pressed={!enhanced} className={!enhanced ? 'active' : ''} onClick={() => setEnhanced(false)}>
-              基础档
-            </button>
-            <button aria-pressed={enhanced} className={enhanced ? 'active' : ''} onClick={() => setEnhanced(true)}>
-              增强档
-            </button>
-          </div>
-        )}
-
-        {!is2D && (
-          <div className="hud-card" style={{ alignSelf: 'flex-start' }}>
-            <button onClick={handleExportUgv} disabled={exportStatus === 'pending'}>
-              {exportStatus === 'pending' ? '正在导出 UMR…' : '导出 UMR 3D (.glb)'}
-            </button>
-            {exportStatus === 'fallback' && <span role="status"> 已导出备用底盘模型</span>}
-            {exportStatus === 'failed' && <span role="alert"> 导出失败，请重试</span>}
-          </div>
-        )}
-
-        {hasMultiFloors && !observing && (
-          <div className="hud-card" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontWeight: 700, color: '#475569' }}>选点/显示楼层：</span>
-            {sceneData.floors.map((f) => (
-              <button
-                key={f.floor_idx}
-                className={activeFloor === f.floor_idx ? 'active' : ''}
-                onClick={() => onFloorChange(f.floor_idx)}
-              >
-                {f.floor_id} ({f.elevation_z}m)
-              </button>
-            ))}
-            {viewMode === '3D' && (
-              <button
-                className={activeFloor === 'ALL' ? 'active' : ''}
-                onClick={() => onFloorChange('ALL')}
-              >
-                全部楼层
-              </button>
+            {observing && (
+              <div className="hud-menu-row">
+                <button onClick={() => { onViewModeChange?.('3D'); setMenuOpen(false); }}>退出观察</button>
+                {observeAutoCutaway && !cutaway && <span role="status" className="hud-note">遮挡自动剖切中</span>}
+              </div>
             )}
+            {!is2D && (
+              <div className="hud-menu-row">
+                <span>墙体</span>
+                <button className={cutaway ? 'active' : ''} onClick={() => setCutaway(true)}>剖切矮墙(1.2m)</button>
+                <button className={!cutaway ? 'active' : ''} onClick={() => setCutaway(false)}>真实墙高</button>
+              </div>
+            )}
+            {!is2D && (
+              <div className="hud-menu-row">
+                <span>画质</span>
+                <button aria-pressed={!enhanced} className={!enhanced ? 'active' : ''} onClick={() => setEnhanced(false)}>基础档</button>
+                <button aria-pressed={enhanced} className={enhanced ? 'active' : ''} onClick={() => setEnhanced(true)}>增强档</button>
+                <button onClick={handleExportUgv} disabled={exportStatus === 'pending'}>
+                  {exportStatus === 'pending' ? '导出中…' : '导出 UMR (.glb)'}
+                </button>
+                {exportStatus === 'fallback' && <span role="status">已导出备用模型</span>}
+                {exportStatus === 'failed' && <span role="alert">导出失败</span>}
+              </div>
+            )}
+            {hasMultiFloors && !observing && (
+              <div className="hud-menu-row">
+                <span>楼层</span>
+                {sceneData.floors.map((f) => (
+                  <button key={f.floor_idx}
+                    className={activeFloor === f.floor_idx ? 'active' : ''}
+                    onClick={() => onFloorChange(f.floor_idx)}>
+                    {f.floor_id} ({f.elevation_z}m)
+                  </button>
+                ))}
+                {viewMode === '3D' && (
+                  <button className={activeFloor === 'ALL' ? 'active' : ''}
+                    onClick={() => onFloorChange('ALL')}>全部楼层</button>
+                )}
+              </div>
+            )}
+            <div className="hud-menu-row">
+              <span>操作</span>
+              <span className="hud-note">左键旋转 · 滚轮缩放 · 右键平移{viewMode === '2D' ? ' · 点击添加航点' : ''}</span>
+            </div>
           </div>
         )}
       </div>
@@ -1607,6 +1986,9 @@ const SceneViewport = React.memo(function SceneViewport({
         />
       ))}
 
+      <button type="button" className="hud-legend-toggle" aria-expanded={legendOpen}
+        onClick={() => setLegendOpen((v) => !v)}>图例 {legendOpen ? '▾' : '▸'}</button>
+      {legendOpen && (
       <div className="hud-legend">
         <span className="legend-item">
           <i className="legend-dot" style={{ background: '#eae8e1', border: '1px solid #94a3b8' }} />
@@ -1636,7 +2018,32 @@ const SceneViewport = React.memo(function SceneViewport({
           <i className="legend-dot" style={{ background: '#f59e0b', border: '1px solid #dc2626' }} />
           临时障碍
         </span>
+        {heatmapVisible && (
+          <>
+            <span className="legend-item">
+              <i className="legend-dot" style={{ background: '#22c55e' }} />
+              热力图 SNR&gt;恢复门限
+            </span>
+            <span className="legend-item">
+              <i className="legend-dot" style={{ background: '#f59e0b' }} />
+              热力图 40–触发门限
+            </span>
+            <span className="legend-item">
+              <i className="legend-dot" style={{ background: '#ef4444' }} />
+              热力图 SNR&lt;40
+            </span>
+            <span className="legend-item">
+              <i className="legend-dot" style={{ background: '#16a34a' }} />
+              选中点
+            </span>
+            <span className="legend-item">
+              <i className="legend-dot" style={{ background: '#7c3aed' }} />
+              候选点
+            </span>
+          </>
+        )}
       </div>
+      )}
     </div>
   );
 });

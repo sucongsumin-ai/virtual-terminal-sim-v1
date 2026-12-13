@@ -1,7 +1,16 @@
 const API_BASE = '/api/v1';
 
-async function request(path, { signal, ...options } = {}) {
-  const timeout = AbortSignal.timeout(10000);
+// 第 7 步历史回放只读隔离：回放期间拦截一切控制命令（非 GET），
+// 回放本身只读 GET，不改变实时仿真状态。
+let replayReadonly = false;
+export function setReplayReadonly(value) { replayReadonly = Boolean(value); }
+export function isReplayReadonly() { return replayReadonly; }
+
+async function request(path, { signal, timeoutMs = 10000, ...options } = {}) {
+  if (replayReadonly && options.method && options.method !== 'GET') {
+    throw new Error('历史回放中（只读）：不发控制命令，请先退出回放回到实时');
+  }
+  const timeout = AbortSignal.timeout(timeoutMs);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let res, data;
   try {
@@ -37,10 +46,25 @@ export const api = {
   cancelDualAlignDemo: (demo_id) => request('/demo/dual-align/cancel', { method: 'POST', body: JSON.stringify({ demo_id }) }),
   startLinkCompare: () => request('/link-compare', { method: 'POST' }),
   cancelLinkCompare: () => request('/link-compare/cancel', { method: 'POST' }),
+  // 覆盖热力图网格（后端逐格算 SNR，前端只着色，不重复链路公式）。
+  getHeatmap: (stepM = 1.0, mastM = 2.2) =>
+    request(`/link-heatmap?step_m=${stepM}&mast_m=${mastM}`, { timeoutMs: 30000 }),
+  setAutoMastMode: (mode, config = undefined) =>
+    request('/auto-mast/mode', {
+      method: 'POST',
+      body: JSON.stringify(config ? { mode, config } : { mode }),
+    }),
   getRuns: (filters, signal) => request('/runs?' + new URLSearchParams(
     Object.entries(filters).filter(([, value]) => value !== '')
   ).toString(), { signal }),
   getRun: (id, signal) => request('/runs/' + encodeURIComponent(id), { signal }),
+  getReplay: (id, signal) => request('/runs/' + encodeURIComponent(id) + '/replay', { signal, timeoutMs: 30000 }),
+  buildExperiment: (payload) => request('/experiments/build', { method: 'POST', body: JSON.stringify(payload) }),
+  startExperiment: (payload) => request('/experiments', { method: 'POST', body: JSON.stringify(payload) }),
+  getExperiments: () => request('/experiments'),
+  resumeExperiment: (id) => request('/experiments/' + encodeURIComponent(id) + '/resume', { method: 'POST' }),
+  cancelExperiment: () => request('/experiments/cancel', { method: 'POST' }),
+  exportExperiment: (id, format) => API_BASE + '/experiments/' + encodeURIComponent(id) + '/export?format=' + format,
   exportRun: (id, format) => API_BASE + '/runs/' + encodeURIComponent(id) + '/export?format=' + format,
   setAlignment: (alignment_mode) =>
     request('/sim/alignment', { method: 'POST', body: JSON.stringify({ alignment_mode }) }),
