@@ -3,12 +3,18 @@ const API_BASE = '/api/v1';
 // 第 7 步历史回放只读隔离：回放期间拦截一切控制命令（非 GET），
 // 回放本身只读 GET，不改变实时仿真状态。
 let replayReadonly = false;
+// 控制请求需先收到有效遥测；断线/超时后只允许检查及读取历史。
+let telemetryOnline = false;
+export function setTelemetryOnline(value) { telemetryOnline = Boolean(value); }
 export function setReplayReadonly(value) { replayReadonly = Boolean(value); }
 export function isReplayReadonly() { return replayReadonly; }
 
 async function request(path, { signal, timeoutMs = 10000, ...options } = {}) {
   if (replayReadonly && options.method && options.method !== 'GET') {
     throw new Error('历史回放中（只读）：不发控制命令，请先退出回放回到实时');
+  }
+  if (!telemetryOnline && options.method && options.method !== 'GET') {
+    throw new Error('遥测未就绪，暂不发送控制命令');
   }
   const timeout = AbortSignal.timeout(timeoutMs);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -61,7 +67,7 @@ export const api = {
   getReplay: (id, signal) => request('/runs/' + encodeURIComponent(id) + '/replay', { signal, timeoutMs: 30000 }),
   buildExperiment: (payload) => request('/experiments/build', { method: 'POST', body: JSON.stringify(payload) }),
   startExperiment: (payload) => request('/experiments', { method: 'POST', body: JSON.stringify(payload) }),
-  getExperiments: () => request('/experiments'),
+  getExperiments: (signal) => request('/experiments', { signal }),
   resumeExperiment: (id) => request('/experiments/' + encodeURIComponent(id) + '/resume', { method: 'POST' }),
   cancelExperiment: () => request('/experiments/cancel', { method: 'POST' }),
   exportExperiment: (id, format) => API_BASE + '/experiments/' + encodeURIComponent(id) + '/export?format=' + format,

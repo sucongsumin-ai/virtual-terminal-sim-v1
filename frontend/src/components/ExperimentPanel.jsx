@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 
 // 第 3 步自动实验模板单一入口：模板选择 → 参数配置 → 一键运行 →
@@ -48,7 +48,7 @@ function SummaryCurve({ curve }) {
   );
 }
 
-export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
+export default function ExperimentPanel({ experiment, ensureScene, readOnly, onUpdate }) {
   const [template, setTemplate] = useState('distance');
   const [values, setValues] = useState(TEMPLATES[0][3]);
   const [dwell, setDwell] = useState(3);
@@ -56,20 +56,33 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
   const [strategies, setStrategies] = useState(['monitor_only', 'auto_mast']);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [history, setHistory] = useState([]);
+  const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState('');
+  const [refresh, setRefresh] = useState(0);
   const active = experiment && ['DEPLOYING', 'RUNNING', 'SETTLING'].includes(experiment.phase);
   const meta = TEMPLATES.find(([id]) => id === template);
 
-  const refreshHistory = useCallback(async () => {
-    try { setHistory((await api.getExperiments()).items || []); } catch { /* 列表可选 */ }
-  }, []);
-  useEffect(() => { refreshHistory(); }, [refreshHistory, experiment?.phase]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setHistory(null);
+    setHistoryError('');
+    api.getExperiments(signal).then(data => {
+      if (!signal.aborted) setHistory(data.items || []);
+    }).catch(err => {
+      if (!signal.aborted) setHistoryError(err.message);
+    });
+    return () => controller.abort();
+  }, [refresh, experiment?.phase, experiment?.experiment_id]);
 
   const run = async (action) => {
+    if (readOnly || pending) return;
     setPending(true); setError('');
-    try { onUpdate(await action()); }
-    catch (err) { setError(err.message); }
-    finally { setPending(false); refreshHistory(); }
+    try {
+      const next = await action();
+      if (next) onUpdate(next);
+    } catch (err) { setError(err.message); }
+    finally { setPending(false); }
   };
 
   const start = () => run(async () => {
@@ -80,10 +93,7 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
       strategies: template === 'mobile' ? strategies : undefined,
       dwell_s: Number(dwell), sample_hz: Number(hz),
     });
-    if (config.scene_id !== sceneId) {
-      await api.sendCommand('ugv_01', 'SWITCH_SCENE', config.scene_id);
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
+    if (!await ensureScene(config.scene_id)) return;
     return api.startExperiment(config);
   });
 
@@ -93,13 +103,11 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
     <section className="step-block experiment-panel" aria-label="自动实验模板">
       <div className="step-head"><span>自动实验模板</span></div>
       <small className="muted">
-        距离 / 高度 / 遮挡 / 移动四类统一编排，逐条件复用双车采集；
-        中断后可从记录续跑（已完成条件不重跑）。100 Mbps 仅模型封顶；
-        低质量 = SNR &lt; 60 dB 演示质量触发门限（相对门限，非真实中断）。
+        自动切换场景并逐条件采集。中断后可续跑，已完成的条件不重跑。
       </small>
       <div className="collection-grid">
         <label>实验模板
-          <select value={template} disabled={active || pending}
+          <select value={template} disabled={readOnly || active || pending}
             onChange={(e) => {
               setTemplate(e.target.value);
               setValues(TEMPLATES.find(([id]) => id === e.target.value)[3]);
@@ -109,7 +117,7 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
         </label>
         {template !== 'mobile' ? (
           <label>{meta[4]}
-            <input value={values} disabled={active || pending}
+            <input value={values} disabled={readOnly || active || pending}
               onChange={(e) => setValues(e.target.value)} />
           </label>
         ) : (
@@ -117,7 +125,7 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
             <span className="experiment-strategies">
               {[['monitor_only', '仅监测'], ['auto_mast', '自动升杆']].map(([id, label]) => (
                 <label key={id} className="experiment-check">
-                  <input type="checkbox" disabled={active || pending}
+                  <input type="checkbox" disabled={readOnly || active || pending}
                     checked={strategies.includes(id)}
                     onChange={(e) => setStrategies(e.target.checked
                       ? [...strategies, id] : strategies.filter((s) => s !== id))} />
@@ -129,24 +137,23 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
         )}
         <label>驻留 (s)
           <input type="number" min="0.1" max="120" step="0.5" value={dwell}
-            disabled={active || pending} onChange={(e) => setDwell(e.target.value)} />
+            disabled={readOnly || active || pending} onChange={(e) => setDwell(e.target.value)} />
         </label>
         <label>采样 (Hz)
           <input type="number" min="0.1" max="20" step="0.5" value={hz}
-            disabled={active || pending} onChange={(e) => setHz(e.target.value)} />
+            disabled={readOnly || active || pending} onChange={(e) => setHz(e.target.value)} />
         </label>
       </div>
       <small className="muted">{meta[2]}</small>
       {!active && (
         <button className="btn-primary action-button" type="button"
-          disabled={pending || (template === 'mobile' && strategies.length === 0)}
+          disabled={readOnly || pending || (template === 'mobile' && strategies.length === 0)}
           onClick={start}>
-          <strong>一键运行{meta[1]}</strong>
-          <small>自动切换场景并逐条件采集</small>
+          <strong>{pending ? '正在准备实验…' : `运行${meta[1]}`}</strong>
         </button>
       )}
       {active && (
-        <button type="button" disabled={pending}
+        <button type="button" disabled={readOnly || pending}
           onClick={() => run(() => api.cancelExperiment())}>
           取消实验（已完成条件保留，可续跑）
         </button>
@@ -197,7 +204,7 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
               （{Math.round(compare.auto_mast.low_quality_ratio * 100)}%）；
               任务耗时差 {compare.extra_task_time_s} s（停车代价）；
               阴影段同位置平均改善 {compare.shadow_bins_mean_delta_db} dB。
-              按实测解释，不宣称综合更优。
+              低质量指仿真 SNR &lt; 60 dB，非真实断链。
             </small>
           )}
           {experiment.completed > 0 && (
@@ -210,25 +217,34 @@ export default function ExperimentPanel({ experiment, sceneId, onUpdate }) {
           )}
         </div>
       )}
-      {history.length > 0 && (
+      {historyError ? <div role="alert">
+        实验记录加载失败：{historyError} <button type="button" onClick={() => setRefresh(n => n + 1)}>重试</button>
+      </div> : history === null ? <small role="status">正在加载实验记录…</small>
+        : history.length === 0 ? <small className="muted">暂无实验记录。</small> : (
         <details>
-          <summary>实验记录（续跑入口）</summary>
-          {history.slice(0, 6).map((h) => (
+          <summary>实验记录（{history.length} 条）</summary>
+          <div className="experiment-history">
+          {history.map((h) => (
             <div key={h.experiment_id} className="experiment-condition">
               <span>{TEMPLATES.find(([id]) => id === h.template)?.[1] || h.template}
-                {' · '}{h.experiment_id} · {h.completed} 条件 · {h.phase}</span>
-              <button type="button" disabled={active || pending}
-                onClick={() => run(async () => {
-                  if (h.scene_id !== sceneId) {
-                    await api.sendCommand('ugv_01', 'SWITCH_SCENE', h.scene_id);
-                    await new Promise((resolve) => setTimeout(resolve, 400));
-                  }
-                  return api.resumeExperiment(h.experiment_id);
-                })}>
-                续跑
-              </button>
+                {' · '}{h.experiment_id} · {h.completed} 条件 · {PHASES[h.phase] || h.phase}</span>
+              {h.phase === 'COMPLETED' ? (
+                <span className="experiment-exports">
+                  <a href={api.exportExperiment(h.experiment_id, 'csv')} download>CSV</a>
+                  <a href={api.exportExperiment(h.experiment_id, 'json')} download>JSON</a>
+                </span>
+              ) : (
+                <button type="button" disabled={readOnly || active || pending}
+                  onClick={() => run(async () => {
+                    if (!await ensureScene(h.scene_id)) return;
+                    return api.resumeExperiment(h.experiment_id);
+                  })}>
+                  续跑
+                </button>
+              )}
             </div>
           ))}
+          </div>
         </details>
       )}
     </section>

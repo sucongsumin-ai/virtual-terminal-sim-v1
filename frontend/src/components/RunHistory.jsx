@@ -21,11 +21,23 @@ export default function RunHistory({ scenes, onClose, onReplay }) {
   const [selected, setSelected] = useState('');
   const [record, setRecord] = useState(null);
   const [error, setError] = useState('');
+  const [detailError, setDetailError] = useState('');
+  const [replayError, setReplayError] = useState('');
+  const [opening, setOpening] = useState(false);
+  const openReplay = async id => {
+    if (opening || !onReplay) return;
+    setOpening(true);
+    setReplayError('');
+    try { setReplayError(await onReplay(id) || ''); }
+    catch (err) { setReplayError(err.message); }
+    finally { setOpening(false); }
+  };
   useEffect(() => { dialog.current.showModal(); }, []);
   useEffect(() => {
     const controller = new AbortController();
     setError('');
     setPage(null);
+    setReplayError('');
     api.getRuns({ ...filters, offset, limit: pageSize }, controller.signal).then(data => {
       if (!controller.signal.aborted) setPage(data);
     }).catch(err => { if (!controller.signal.aborted) setError(err.message); });
@@ -34,12 +46,15 @@ export default function RunHistory({ scenes, onClose, onReplay }) {
   useEffect(() => {
     const controller = new AbortController();
     setRecord(null);
+    setDetailError('');
     if (selected) api.getRun(selected, controller.signal)
       .then(data => { if (!controller.signal.aborted) setRecord(data); })
-      .catch(err => { if (!controller.signal.aborted) setError(err.message); });
+      .catch(err => { if (!controller.signal.aborted) setDetailError(err.message); });
     return () => controller.abort();
   }, [selected, refresh]);
 
+  const loading = (!page && !error) || Boolean(selected && !record && !detailError);
+  const retry = <button disabled={opening || loading} onClick={() => setRefresh(n => n + 1)}>重试</button>;
   const filter = (name, label, options) => <label>{label}
     <select value={filters[name]} onChange={event => {
       setFilters({ ...filters, [name]: event.target.value }); setOffset(0); setSelected('');
@@ -52,7 +67,7 @@ export default function RunHistory({ scenes, onClose, onReplay }) {
   return <dialog ref={dialog} className="run-history" onClose={onClose} aria-labelledby="run-history-title">
     <header className="step-head">
       <h2 id="run-history-title">运行记录</h2>
-      <div><button onClick={() => setRefresh(refresh + 1)}>刷新</button><button onClick={() => dialog.current.close()}>关闭</button></div>
+      <div><button disabled={loading || opening} onClick={() => setRefresh(refresh + 1)}>刷新</button><button onClick={() => dialog.current.close()}>关闭</button></div>
     </header>
     <div className="history-filters">
       {filter('source', '来源', sources)}
@@ -60,23 +75,27 @@ export default function RunHistory({ scenes, onClose, onReplay }) {
       {filter('scene', '场景', Object.fromEntries(scenes.map(s => [s.scene_id, s.name])))}
       {filter('status', '状态', RUN_STATES)}
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">运行记录加载失败：{error} {retry}</p>}
+    {detailError && <p role="alert">详情加载失败：{detailError} {retry}</p>}
+    {replayError && <p role="alert">{replayError}</p>}
+    {opening && <p role="status">正在载入回放及场景…</p>}
+    {loading && <p role="status">{page ? '正在加载详情…' : '正在加载运行记录…'}</p>}
     {page && <div className="history-table">
       <table><thead><tr><th>开始时间</th><th>来源</th><th>任务</th><th>场景</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>{page.items.map(item => <tr key={item.run_id}>
           <td>{time(item.started_at)}</td><td>{sources[item.source]}</td><td>{types[item.task_type] || item.task_type}</td>
           <td>{scenes.find(s => s.scene_id === item.scene)?.name || item.scene}</td><td>{RUN_STATES[item.status]}</td>
           <td><button onClick={() => setSelected(item.run_id)}>查看详情</button>{' '}
-            <button disabled={!item.replay_available || !onReplay}
+            <button disabled={opening || !item.replay_available || !onReplay}
               title={item.replay_available ? '只读回放该运行（不发控制命令）' : '该记录无回放帧/采样，无法回放'}
-              onClick={() => onReplay?.(item.run_id)}>回放</button></td>
+              onClick={() => openReplay(item.run_id)}>回放</button></td>
         </tr>)}</tbody>
       </table>
       {!page.items.length && <p>没有符合条件的运行记录。</p>}
       <div className="step-head">
-        <button disabled={offset === 0} onClick={() => setOffset(offset - pageSize)}>上一页</button>
+        <button disabled={offset === 0} onClick={() => { setSelected(''); setOffset(offset - pageSize); }}>上一页</button>
         <span>共 {page.total} 条</span>
-        <button disabled={offset + pageSize >= page.total} onClick={() => setOffset(offset + pageSize)}>下一页</button>
+        <button disabled={offset + pageSize >= page.total} onClick={() => { setSelected(''); setOffset(offset + pageSize); }}>下一页</button>
       </div>
     </div>}
     {record && <section className="step-block history-detail">
@@ -102,7 +121,7 @@ export default function RunHistory({ scenes, onClose, onReplay }) {
         : '无回放帧/采样，无法回放（旧记录缺数据，不伪造）'}</p>
       <div className="history-exports">
         {record.replay_available && onReplay && (
-          <button onClick={() => onReplay(record.run_id)}>历史回放（只读）</button>)}
+          <button disabled={opening} onClick={() => openReplay(record.run_id)}>历史回放（只读）</button>)}
         <a href={api.exportRun(record.run_id, 'json')} download>导出 JSON</a>
         {record.sample_count > 0 && <a href={api.exportRun(record.run_id, 'csv')} download>导出 CSV</a>}
       </div>

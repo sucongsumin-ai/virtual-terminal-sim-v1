@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, createTelemetrySocket, setReplayReadonly } from './api/client';
+import { api, createTelemetrySocket, setReplayReadonly, setTelemetryOnline } from './api/client';
 import { assertLiveSnapshot, sceneOverlays, recordedThresholds } from './replayIsolation';
+import { hasActiveWork } from './panelState';
 import TopBar from './components/TopBar';
 import ControlPanel from './components/ControlPanel';
 import LogDrawer from './components/LogDrawer';
@@ -71,6 +72,21 @@ export default function App() {
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
+  const [lastFrame, setLastFrame] = useState(null);
+  const changeDialog = useRef(null);
+  const resolveChange = useRef(null);
+  const [changeLabel, setChangeLabel] = useState('');
+  const busy = useRef(false);
+  busy.current = hasActiveWork({ telemetry, coopState, collection, dualAlignDemo, linkCompare, experiment });
+  const confirmChange = (label) => {
+    if (!busy.current) return Promise.resolve(true);
+    if (resolveChange.current) return Promise.resolve(false);
+    setChangeLabel(label);
+    const dialog = changeDialog.current;
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    return new Promise(resolve => { resolveChange.current = resolve; });
+  };
   // 双时钟 + 电量档位（方案 §2.4）：遥测同时标仿真时间/墙钟时间与档位。
   const [simClock, setSimClock] = useState({ sim_time_s: 0, wall_time_s: 0, battery_profile: 'demo' });
 
@@ -93,6 +109,9 @@ export default function App() {
 
   const seenEventIdsRef = useRef(new Set());
   const currentSceneIdRef = useRef(null);
+  // currentSceneIdRef 可能还在请求地图；收到与已显示地图相符的帧后才允许写入。
+  const displayedSceneId = useRef(null);
+  useEffect(() => { displayedSceneId.current = sceneData?.scene_id; }, [sceneData]);
   const viewModeRef = useRef('COMM');
   const bannerTimerRef = useRef(null);
   const liveTelemetryRef = useRef({
@@ -166,7 +185,8 @@ export default function App() {
   const commitUiState = useCallback((msg, obstacleKey) => {
     lastUiFlushRef.current = performance.now();
     setTelemetry(msg.terminals);
-    if (msg.coop_state) setCoopState(msg.coop_state);
+    setLastFrame(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+    setCoopState(msg.coop_state || null);
     setAlignment(msg.pair_alignment ?? null);
     setLinkState(msg.link_state ?? msg.pair_alignment ?? null);
     setAlignmentMode(msg.alignment_mode ?? 'off');
@@ -191,9 +211,17 @@ export default function App() {
   // Initial load + WS subscription
   useEffect(() => {
     let mounted = true;
+    let staleTimer;
+    const markOffline = () => {
+      clearTimeout(staleTimer);
+      setTelemetryOnline(false);
+      setWsConnected(false);
+      setPickMode(false);
+    };
 
     const pushLiveSnapshot = (msg) => {
       const snapshot = {
+        sceneId: msg.scene_id,
         terminals: msg.terminals,
         coopState: msg.coop_state || null,
         alignment: msg.pair_alignment ?? null,
@@ -231,9 +259,15 @@ export default function App() {
     const closeWs = createTelemetrySocket(
       (msg) => {
         if (!mounted) return;
-        if (msg.type === 'telemetry') {
+        if (msg.type === 'telemetry' && msg.scene_id && msg.terminals) {
           if (replayRef.current) return; // 历史回放隔离：实时遥测不进沙盘/面板
-          pushLiveSnapshot(msg);
+          clearTimeout(staleTimer);
+          staleTimer = setTimeout(markOffline, 3000);
+          const ready = displayedSceneId.current === msg.scene_id
+            && Boolean(msg.terminals.ugv_01 && msg.terminals.ugv_02 && msg.terminals.dog_01);
+          setTelemetryOnline(ready);
+          setWsConnected(ready);
+          if (!ready) setPickMode(false);
           const hasEvents = Boolean(msg.events?.length);
           if (hasEvents) appendEvents(msg.events);
           if (msg.scene_id && msg.scene_id !== currentSceneIdRef.current) {
@@ -242,6 +276,8 @@ export default function App() {
             });
           }
 
+          if (!ready) return;
+          pushLiveSnapshot(msg);
           const obstacleKey = JSON.stringify(msg.obstacles || []);
           const discreteKey = getDiscreteKey(msg, obstacleKey);
           const now = performance.now();
@@ -271,12 +307,14 @@ export default function App() {
         }
       },
       (connected) => {
-        if (mounted) setWsConnected(connected);
+        if (mounted && !connected) markOffline();
       }
     );
 
     return () => {
       mounted = false;
+      clearTimeout(staleTimer);
+      setTelemetryOnline(false);
       if (uiFlushTimerRef.current) {
         clearTimeout(uiFlushTimerRef.current);
         uiFlushTimerRef.current = null;
@@ -310,6 +348,19 @@ export default function App() {
       showBanner(`切换场景失败: ${err.message}`);
     }
   }, [showBanner]);
+
+  const ensureExperimentScene = async (sceneId) => {
+    if (sceneId === displayedSceneId.current) return true;
+    if (!await confirmChange('切换实验场景')) return false;
+    await api.sendCommand('ugv_01', 'SWITCH_SCENE', sceneId);
+    // 不能靠固定延时猜测后端和地图都切好了。
+    for (let i = 0; i < 60; i += 1) {
+      if (displayedSceneId.current === sceneId && liveTelemetryRef.current.sceneId === sceneId
+          && !replayRef.current) return true;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('实验场景尚未同步，请检查连接后重试');
+  };
 
   const handleSpeedChange = useCallback(async (sp) => {
     try {
@@ -552,8 +603,7 @@ export default function App() {
     try {
       const data = await api.getReplay(runId);
       if (!data.available) {
-        showBanner(`该记录无法回放：${(data.missing || []).join('；') || '无回放数据'}`, 'warn');
-        return;
+        return `该记录无法回放：${(data.missing || []).join('；') || '无回放数据'}`;
       }
       // 地图及首帧就绪后再统一切换；加载失败时保留原有实时或历史状态。
       const scene = await api.getScene(data.scene);
@@ -568,7 +618,7 @@ export default function App() {
       pushReplaySnapshot(data, initial.t);
       showBanner(`历史回放（只读）：run ${String(runId).slice(0, 8)}…，不发控制命令`, 'warn');
     } catch (err) {
-      showBanner(`回放加载失败: ${err.message}`);
+      return `回放加载失败: ${err.message}`;
     } finally {
       replayTransition.current = false;
       setReplayReadonly(Boolean(replayRef.current));
@@ -594,6 +644,8 @@ export default function App() {
       }
       commitUiState(state, JSON.stringify(state.obstacles || []));
       appendEvents(state.recent_events || []);
+      setTelemetryOnline(false);
+      setWsConnected(false);
       replayRef.current = null;
       setReplay(null);
       setReplayReadonly(false);
@@ -664,8 +716,21 @@ export default function App() {
     gradeFair: linkState?.grade_snr_fair_db,
   }), [autoMast, linkState]);
 
+  const readOnly = Boolean(replay) || !wsConnected || !sceneData;
   return (
     <div className="app-shell">
+      <dialog ref={changeDialog} className="change-dialog" aria-labelledby="change-title"
+        onClose={() => {
+          resolveChange.current?.(changeDialog.current.returnValue === 'confirm');
+          resolveChange.current = null;
+        }}>
+        <h2 id="change-title">确认{changeLabel}</h2>
+        <p>当前仍有任务，{changeLabel}会中断运行并清除现场状态。</p>
+        <form method="dialog">
+          <button value="cancel">保留当前任务</button>
+          <button className="btn-danger" disabled={readOnly} value="confirm">确认{changeLabel}</button>
+        </form>
+      </dialog>
       <TopBar
         scenes={scenes}
         currentSceneId={sceneData?.scene_id}
@@ -675,10 +740,13 @@ export default function App() {
           wall_time_s: replaySnap?.frame?.wall_time_s, replay: true } : simClock}
         onBatteryProfileChange={handleBatteryProfileChange}
         wsConnected={wsConnected}
-        onSceneSwitch={handleSceneSwitch}
+        lastFrame={lastFrame} readOnly={readOnly}
+        onSceneSwitch={async id => {
+          if (id !== sceneData?.scene_id && await confirmChange('切换场景')) handleSceneSwitch(id);
+        }}
         onViewModeChange={handleViewModeChange}
         onSpeedChange={handleSpeedChange}
-        onReset={handleReset}
+        onReset={async () => { if (await confirmChange('全局复位')) handleReset(); }}
       />
 
       <div className="main-workspace">
@@ -742,6 +810,7 @@ export default function App() {
         <SnrChart
           key={replay ? `replay-${replay.data.run_id}` : 'live'}
           subscribeTelemetry={subscribeTelemetry}
+          disconnected={!wsConnected}
           thresholds={replay ? recordedThresholds(replaySnap?.frame) : chartThresholds}
           markers={markers}
           selectedEventId={selectedEventId}
@@ -754,7 +823,7 @@ export default function App() {
 
         <ControlPanel
           sceneData={sceneData}
-          replayActive={Boolean(replay)}
+          replayActive={Boolean(replay)} readOnly={readOnly} ensureExperimentScene={ensureExperimentScene}
           telemetry={replaySnap ? replaySnap.terminals : telemetry}
           coopState={replay ? null : coopState}
           alignment={replaySnap ? replaySnap.linkState : linkState}

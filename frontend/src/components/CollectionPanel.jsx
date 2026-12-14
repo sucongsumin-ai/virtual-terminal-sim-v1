@@ -9,7 +9,7 @@ export const RUN_STATES = {
 const cars = ['ugv_01', 'ugv_02'];
 const emptyPair = () => ({ ugv_01: '', ugv_02: '' });
 
-export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
+export function CollectionPanel({ readOnly, pairUnavailable, scene, collection, onUpdate, onResync }) {
   const [mode, setMode] = useState('stationary');
   const [custom, setCustom] = useState(false);
   const [points, setPoints] = useState([emptyPair(), emptyPair()]);
@@ -35,12 +35,12 @@ export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
   };
   const submit = (event) => {
     event.preventDefault();
-    if (pending) return;
+    if (readOnly || pending) return;
     if (event.nativeEvent.submitter?.name === 'cancel') {
       if (active) run(() => api.cancelCollection(collection.run_id));
       return;
     }
-    if (active || !scene) return;
+    if (active || pairUnavailable || !scene) return;
     const route = custom ? points.map(pair => Object.fromEntries(cars.map(id => {
       const value = pair[id];
       return [id, value === 'spawn' ? scene.spawns[id] : value ? waypoints[Number(value) - 1] : null];
@@ -53,12 +53,13 @@ export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
   };
   return (
     <section className="step-block collection-panel" aria-label="双车数据采集">
+      <div className="step-head">双车数据采集</div>
       <form id="collection-controls" onSubmit={submit}>
         <div className="collection-grid">
-          <label>采集模式<select value={mode} disabled={active || pending} onChange={e => setMode(e.target.value)}>
+          <label>采集模式<select value={mode} disabled={readOnly || active || pending} onChange={e => setMode(e.target.value)}>
             <option value="stationary">定点驻留</option><option value="mobile">移动连续</option>
           </select></label>
-          <label>点位方案<select value={custom ? 'custom' : 'preset'} disabled={active || pending}
+          <label>点位方案<select value={custom ? 'custom' : 'preset'} disabled={readOnly || active || pending}
             onChange={e => setCustom(e.target.value === 'custom')}>
             <option value="preset">当前场景预设</option><option value="custom">自定义点位对</option>
           </select></label>
@@ -66,14 +67,14 @@ export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
         {custom && <div className="collection-points">
           {points.map((pair, index) => <div className="collection-grid" key={index}>
             {cars.map(id => <label key={id}>{index + 1} · {id}
-              <select disabled={active || pending} value={pair[id]} onChange={e =>
+              <select disabled={readOnly || active || pending} value={pair[id]} onChange={e =>
                 setPoints(points.map((item, i) => i === index ? { ...item, [id]: e.target.value } : item))}>
                 <option value="">原地保持</option><option value="spawn">本车出生点</option>
                 {waypoints.map((wp, i) => <option key={wp.point_id} value={i + 1}>{wp.name || wp.point_id}</option>)}
               </select></label>)}
           </div>)}
-          <button type="button" disabled={active || pending || points.length >= 64} onClick={() => setPoints([...points, emptyPair()])}>添加点位对</button>
-          <button type="button" disabled={active || pending || points.length <= 1} onClick={() => setPoints(points.slice(0, -1))}>删除末尾</button>
+          <button type="button" disabled={readOnly || active || pending || points.length >= 64} onClick={() => setPoints([...points, emptyPair()])}>添加点位对</button>
+          <button type="button" disabled={readOnly || active || pending || points.length <= 1} onClick={() => setPoints(points.slice(0, -1))}>删除末尾</button>
         </div>}
         <details>
           <summary>采集参数</summary>
@@ -86,17 +87,17 @@ export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
               ['hz', '采样 (Hz)', 0.1, 20, 0.1],
             ].map(([key, label, min, max, step]) => <label key={key}>{label}
               <input type="number" required min={min} max={max} step={step} value={settings[key]}
-                disabled={active || pending || (key === 'dwell' && mode === 'mobile')}
+                disabled={readOnly || active || pending || (key === 'dwell' && mode === 'mobile')}
                 onChange={e => setSettings({ ...settings, [key]: e.target.value })} />
             </label>)}
           </div>
           {mode === 'mobile' && <small>行驶车辆的杆高上限为 0.9 m。固定车辆可升杆。</small>}
         </details>
-        <button className="btn-primary action-button" disabled={active || pending || !scene}>
+        <button className="btn-primary action-button" disabled={readOnly || active || pending || pairUnavailable || !scene}>
           <strong>{mode === 'mobile' ? '双车移动采集' : '双车定点采集'}</strong>
-          <small>{mode === 'mobile' ? '沿航点移动并连续采样' : '双车到位后驻留采样'}</small>
+          <small>{pairUnavailable && !active ? '需两车待命、无协同任务，升杆模式切至冻结脚本' : mode === 'mobile' ? '沿航点移动并连续采样' : '双车到位后驻留采样'}</small>
         </button>
-        {active && <button type="submit" name="cancel" disabled={pending}>取消采集</button>}
+        {active && <button type="submit" name="cancel" disabled={readOnly || pending}>取消采集</button>}
       </form>
       {collection && <p>{RUN_STATES[collection.phase]} · {collection.point_index}/{collection.point_count} 点位对 · {collection.sample_count} 样本</p>}
       {collection?.message && <small>{collection.message}</small>}
