@@ -716,6 +716,15 @@ class MeasurementStateMachine:
         await self._sleep_sim(float(acq.get("align_settle_s", 2.5)))
         return None
 
+    @staticmethod
+    def _valid_radio_inputs(pose, status):
+        # 必需的模拟遥测缺失就重试，不能把空值补为“正好对准”。
+        if not isinstance(pose, dict) or not isinstance(status, dict):
+            return False
+        values = (pose.get("x"), pose.get("y"), pose.get("yaw"),
+                  status.get("lift_height_m"), status.get("gimbal_yaw_deg"))
+        return all(type(v) in (int, float) and math.isfinite(v) for v in values)
+
     async def _phase_capture(self, point: Dict[str, Any], point_id: str):
         self._set_phase("CAPTURE")
         self._capturing = True
@@ -733,13 +742,27 @@ class MeasurementStateMachine:
                 await asyncio.sleep(interval_wall)
                 pose = self.odom.latest() or self.chassis.get_pose()
                 st = self.payload.get_payload_status()
+                if not self._valid_radio_inputs(pose, st):
+                    return "DEGRADED"
+                if self.dual and (not self.peer_chassis or not self.peer_payload):
+                    return "DEGRADED"
                 peer_pose = self._peer_pose()
-                peer_mast = float(self.peer_anchor.get("mast_height_m", 2.2))
+                if self.dual:
+                    # 逐样本读取对端，不用静态锚点杆高或 VERIFY 时的末帧代替。
+                    ps = self.peer_payload.get_payload_status()
+                    if not self._valid_radio_inputs(peer_pose, ps):
+                        return "DEGRADED"
+                    peer_mast = ps["lift_height_m"]
+                    peer_gimbal = {"yaw_deg": ps["gimbal_yaw_deg"],
+                                   "pitch_deg": ps.get("gimbal_pitch_deg")}
+                else:
+                    peer_mast = float(self.peer_anchor.get("mast_height_m", 2.2))
+                    peer_gimbal = None
                 link = self.radio.snapshot_link(
-                    pose_a=pose, mast_a_m=st.get("lift_height_m", 0.8),
-                    gimbal_a={"yaw_deg": st.get("gimbal_yaw_deg", 0.0),
-                              "pitch_deg": st.get("gimbal_pitch_deg", 0.0)},
-                    pose_b=peer_pose, mast_b_m=peer_mast,
+                    pose_a=pose, mast_a_m=st["lift_height_m"],
+                    gimbal_a={"yaw_deg": st["gimbal_yaw_deg"],
+                              "pitch_deg": st.get("gimbal_pitch_deg")},
+                    pose_b=peer_pose, mast_b_m=peer_mast, gimbal_b=peer_gimbal,
                     los_status="LoS", wall_count=0)
                 samples.append({"sample_index": i,
                                 "timestamp_mono_ms": int(pose["timestamp_mono_ms"]),

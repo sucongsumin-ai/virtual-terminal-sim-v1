@@ -7,12 +7,14 @@ SETTLE 判定、MockRadioDriver 占位打标、RunWriter 三层落盘与检查�
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import math
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -28,6 +30,7 @@ from collector.payload_client import (
 )
 from collector.radio_driver import MockRadioDriver, UhdRadioDriver, create_radio_driver
 from collector.writer import RunWriter
+from collector.state_machine import MeasurementStateMachine
 
 
 def test_dialect_two_copies_identical():
@@ -141,6 +144,55 @@ def test_mock_radio_marks_synthetic():
     assert link["source"] == "simulated_link_model"
     assert link["distance_3d_m"] == pytest.approx(math.hypot(4.65, 2.35), abs=0.01)
     assert 0 < link["snr_db"] < 200
+    assert link["alignment_b_source"] == "assumed_aligned"
+
+
+def test_mock_radio_world_yaw_reciprocal_and_wrap():
+    def sample(heading_a, yaw_a, heading_b, yaw_b):
+        return MockRadioDriver().snapshot_link(
+            pose_a={"x": 0, "y": 0, "yaw": heading_a}, mast_a_m=2.2,
+            pose_b={"x": 10, "y": 0, "yaw": heading_b}, mast_b_m=2.2,
+            gimbal_a={"yaw_deg": yaw_a}, gimbal_b={"yaw_deg": yaw_b})
+
+    aligned = sample(0, 0, 180, 0)
+    assert aligned["angle_error_a_deg"] == aligned["angle_error_b_deg"] == 0
+    assert aligned["alignment_b_source"] == "peer_telemetry"
+    assert aligned == sample(90, -90, 90, 90) == sample(-90, 90, 0, -180)
+    wrapped = sample(179, 180, -179, 0)
+    assert wrapped["angle_error_a_deg"] == -1
+    assert wrapped["angle_error_b_deg"] == 1
+    wrong = sample(90, -90, 0, 0)
+    assert abs(wrong["angle_error_b_deg"]) == 180
+    assert wrong["snr_db"] < aligned["snr_db"]
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_dual_capture_reads_peer_each_sample(incomplete):
+    point = {"x": 0, "y": 0, "yaw_deg": 90}
+    buf = OdomBuffer("ws://127.0.0.1:9")
+    buf.push(_pose(1000, x=0, y=0))
+    a = {"lift_height_m": 1.2, "gimbal_yaw_deg": -90, "gimbal_pitch_deg": 0}
+    b = {"lift_height_m": 1.2, "gimbal_yaw_deg": 90, "gimbal_pitch_deg": 0}
+    payload, peer, chassis_b = Mock(), Mock(), Mock()
+    payload.get_payload_status.return_value = a
+    chassis_b.get_pose.return_value = {"x": 10, "y": 0, "yaw": 90}
+    peer.get_payload_status.side_effect = [b, dict(b, gimbal_yaw_deg=None if incomplete else -90)]
+    sm = MeasurementStateMachine(
+        chassis=None, payload=payload, peer_payload=peer, peer_chassis=chassis_b,
+        radio=MockRadioDriver(), odom=buf, writer=None,
+        config={"acquisition": {"dwell_s": 0.002, "sample_hz": 1000}},
+        task={"points": [point], "operation": "measurement.dual_align_collect"})
+    result = asyncio.run(sm._phase_capture(point, "P001"))
+    assert peer.get_payload_status.call_count == 2
+    if incomplete:
+        assert result == "DEGRADED"
+    else:
+        first, second = result[0]
+        assert first["distance_3d_m"] == 10
+        assert first["alignment_b_source"] == "peer_telemetry"
+        assert first["angle_error_a_deg"] == first["angle_error_b_deg"] == 0
+        assert abs(second["angle_error_b_deg"]) == 180
+        assert second["snr_db"] < first["snr_db"]
 
 
 def test_writer_three_layers_and_checkpoint(tmp_path):
