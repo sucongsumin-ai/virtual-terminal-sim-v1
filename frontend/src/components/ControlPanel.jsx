@@ -144,6 +144,11 @@ export default function ControlPanel({
 }) {
   const isUgv = TERMINALS[selectedTerminal].isUgv;
   // alignment prop 现为 link_state（任何模式都有指标）；对齐开关状态看 alignmentMode。
+  const margins = autoMast?.quality_margins;
+  const config = autoMast?.config;
+  const grid = heatmapVisible ? heatmapData : null;
+  const selection = autoMast?.position_selection;
+  const point = selection?.selected;
   const pairAuto = !replayActive && alignmentMode === 'ugv_pair_auto';
   const gimbalLocked = pairAuto || (autoMast && autoMast.mode !== 'off');
   const collecting = collection && !['COMPLETED', 'CANCELLED', 'FAILED'].includes(collection.phase);
@@ -566,14 +571,16 @@ export default function ControlPanel({
               selectedEventId={selectedEventId}
               onSelectEvent={onSelectEvent}
             />
-            <section className="step-block" aria-label="自主单端升杆恢复">
-              <div className="step-head"><span>自主单端升杆恢复 · ugv_01</span></div>
-              <small className="muted">SNR 低于触发门限持续 1 s → 停车复测 → 升杆 2.2 m → 验证恢复 → 保持高杆续行。门限为演示质量门限（非真实中断）；100 Mbps 仅模型封顶。</small>
+            <section className="step-block comm-controls" aria-label="自主单端升杆恢复">
+              <div className="step-head">
+                <span>单端升杆恢复 · ugv_01</span>
+                <small>目标裕量 {fmtDb(margins?.margin_to_target_db)}</small>
+              </div>
               <div className="btn-grid" role="group" aria-label="自动升杆模式">
                 {AUTO_MAST_MODES.map(([mode, label]) => (
                   <button key={mode} type="button"
-                    className={(autoMast?.mode || 'off') === mode ? 'active' : ''}
-                    aria-pressed={(autoMast?.mode || 'off') === mode}
+                    className={autoMast?.mode === mode ? 'active' : ''}
+                    aria-pressed={autoMast?.mode === mode}
                     disabled={readOnly || autoMastPending}
                     onClick={async () => {
                       setAutoMastPending(true);
@@ -584,15 +591,6 @@ export default function ControlPanel({
                   </button>
                 ))}
               </div>
-              {autoMast?.quality_margins && (
-                <small className="muted" style={{ display: 'block' }}>
-                  演示质量门限（相对门限，非真实中断）：目标 {autoMast.quality_margins.target_snr_db} dB / 触发 &lt;{autoMast.quality_margins.trigger_snr_db} dB 持续 {autoMast.quality_margins.trigger_hold_s} s / 恢复 &gt;{autoMast.quality_margins.recovery_snr_db} dB 持续 {autoMast.quality_margins.recovery_hold_s} s
-                  {autoMast.quality_margins.margin_to_target_db != null
-                    ? `；目标质量裕量 ${fmtDb(autoMast.quality_margins.margin_to_target_db)}（与通信质量等级裕量分离）`
-                    : '；目标质量裕量待监测数据'}
-                </small>
-              )}
-              <small className="muted">人工暂停/取消优先，控制器立即退出且不自动继续。</small>
               <label className="toggle-row">
                 <input type="checkbox" disabled={readOnly || autoMastPending} checked={positionSelectionEnabled}
                   onChange={async (e) => {
@@ -607,17 +605,27 @@ export default function ControlPanel({
                       } finally { setAutoMastPending(false); }
                     }
                   }} />
-                <span>升杆无效时通信感知选点（附近候选评分移动恢复）</span>
+                <span>升杆无效时自动选点移动</span>
               </label>
+              <div className="comm-limits" aria-label="SNR 演示门限">
+                <span>触发 <b>{margins?.trigger_snr_db == null ? '—' : `< ${margins.trigger_snr_db} dB`}</b></span>
+                <span>恢复 <b>{margins?.recovery_snr_db == null ? '—' : `> ${margins.recovery_snr_db} dB`}</b></span>
+                <span>目标 <b>{margins?.target_snr_db == null ? '—' : `${margins.target_snr_db} dB`}</b></span>
+              </div>
+              <small>演示门限不代表断链；{alignment?.rate_cap_mbps ?? '—'} Mbps 仅为模型上限。</small>
+              <details className="comm-help">
+                <summary>恢复流程与判定条件</summary>
+                <p>仅监测模式不干预行驶。自动恢复时，SNR 低于触发门限持续 {margins?.trigger_hold_s ?? '—'} s 后停车复测，仍未恢复才升杆至 {config?.target_mast_m ?? '—'} m。</p>
+                <p>两端对准误差均 ≤ {config?.align_threshold_deg ?? '—'}°，SNR 高于恢复门限持续 {margins?.recovery_hold_s ?? '—'} s 后确认恢复。目标裕量是当前 SNR 减目标值，不是通信等级裕量。</p>
+                <p>若升杆未恢复且允许选点，控制器按附近候选点评分择点移动。人工暂停或取消优先，不自动续行。</p>
+              </details>
             </section>
-            <section className="step-block" aria-label="通信感知选点与覆盖热力图">
-              <div className="step-head"><span>通信感知选点 · 覆盖热力图</span></div>
-              <small className="muted">
-                热力图为后端网格预测（假设杆高 2.2 m、双端理想对准，前端只着色）；
-                绿 SNR&gt;恢复门限 / 黄绿 触发–恢复 / 琥珀 40–触发 / 红 &lt;40 dB。
-                门限为演示质量门限（非真实中断）。
-              </small>
-              <div className="btn-grid" role="group" aria-label="热力图开关">
+            <section className="step-block comm-controls" aria-label="通信感知选点与覆盖热力图">
+              <div className="step-head">
+                <span>通信感知选点 · 覆盖热力图</span>
+                {grid && <small role="status">仿真 {grid.sim_time_s ?? '—'} s</small>}
+              </div>
+              <div className="btn-grid-2" role="group" aria-label="热力图开关">
                 <button type="button" className={heatmapVisible ? 'active' : ''}
                   aria-pressed={heatmapVisible} disabled={readOnly || heatmapLoading}
                   onClick={() => onToggleHeatmap?.(!heatmapVisible)}>
@@ -628,41 +636,51 @@ export default function ControlPanel({
                   {heatmapLoading ? '计算中…' : '刷新热力图'}
                 </button>
               </div>
-              {heatmapData && heatmapVisible && (
-                <small className="muted" style={{ display: 'block' }} role="status">
-                  热力图仿真时间 {heatmapData.sim_time_s} s · 场景 {heatmapData.scene_id}
-                  {' '}· 参考端 ({heatmapData.reference_position?.x}, {heatmapData.reference_position?.y})
-                  {' '}· {heatmapData.cells?.length} 格（步长 {heatmapData.step_m} m）
-                </small>
+              <small>网格预测 · 杆高 {grid ? grid.mast_m ?? '—' : 2.2} m · 双端理想对准</small>
+              {heatmapVisible && !heatmapLoading && !grid && (
+                <small role="status">暂无当前场景的预测数据，请刷新热力图。</small>
               )}
-              {autoMast?.position_selection?.selected && (
-                <div className="compare-summary">
+              <details className="comm-help">
+                <summary>{grid ? '预测依据与图例' : '预测依据'}</summary>
+                <p>后端固定参考端，逐格预测另一端的 SNR。网格反映计算时的场景，不随车辆实时更新。</p>
+                {grid && (
+                  <>
+                    <p>{grid.scene_id ?? '—'} · 参考端 ({grid.reference_position?.x ?? '—'}, {grid.reference_position?.y ?? '—'})
+                      {' · '}{grid.cells?.length ?? '—'} 格 · 步长 {grid.step_m ?? '—'} m</p>
+                    <ul className="comm-legend" aria-label="预测 SNR 图例">
+                      <li><i style={{ background: '#22c55e' }} />绿：高于恢复门限（{grid.recovery_snr_db ?? '—'} dB）</li>
+                      <li><i style={{ background: '#a3e635' }} />黄绿：触发至恢复门限，含两端</li>
+                      <li><i style={{ background: '#f59e0b' }} />琥珀：≥ 40 dB 且低于触发门限（{grid.trigger_snr_db ?? '—'} dB）</li>
+                      <li><i style={{ background: '#ef4444' }} />红：低于 40 dB</li>
+                    </ul>
+                  </>
+                )}
+              </details>
+              {point && (
+                <>
                   <small role="status">
-                    选中点 ({autoMast.position_selection.selected.x}, {autoMast.position_selection.selected.y})
-                    {' '}预测 SNR 高杆 {autoMast.position_selection.selected.predicted_snr_high_db} /
-                    {' '}低杆 {autoMast.position_selection.selected.predicted_snr_low_db} dB
-                    {' '}· {autoMast.position_selection.selected.los_status}
-                    {' '}· 路径 {autoMast.position_selection.selected.path_length_m} m
-                    {' '}· 评分 {autoMast.position_selection.selected.score}
-                    {autoMast.position_selection.actual_move_distance_m != null
-                      ? ` · 实际移动 ${autoMast.position_selection.actual_move_distance_m} m` : ''}
-                    {autoMast.position_selection.retest_snr_db != null
-                      ? ` · 复测 ${autoMast.position_selection.retest_snr_db} dB` : ''}
+                    选中点 ({point.x ?? '—'}, {point.y ?? '—'})
+                    {selection.actual_move_distance_m != null && ` · 实际移动 ${selection.actual_move_distance_m} m`}
+                    <br />预测 SNR：高杆 {point.predicted_snr_high_db ?? '—'} / 低杆 {point.predicted_snr_low_db ?? '—'} dB
+                    {selection.retest_snr_db != null && (
+                      <><br />复测 SNR：{selection.retest_snr_db} dB（杆高 {selection.retest_mast_m ?? '—'} m）</>
+                    )}
                   </small>
-                  <div className="kv-grid">
-                    {(autoMast.position_selection.top_candidates || []).slice(0, 5).map((c) => (
-                      <div className="kv-item" key={`${c.rank}-${c.x}-${c.y}`}>
-                        <span className="kv-label">候选{c.rank} ({c.x}, {c.y})</span>
-                        <span className="kv-val">
-                          {c.predicted_snr_high_db} dB · {c.path_length_m} m · 分 {c.score}
-                        </span>
-                      </div>
+                  <details className="comm-help">
+                    <summary>候选点与评分</summary>
+                    <p>{point.los_status ?? '—'}
+                      {' · '}路径 {point.path_length_m ?? '—'} m · 评分 {point.score ?? '—'}</p>
+                    {(selection.top_candidates || []).slice(0, 5).map(c => (
+                      <p key={`${c.rank}-${c.x}-${c.y}`}>
+                        {c.rank}. ({c.x}, {c.y}) · {c.predicted_snr_high_db ?? '—'} dB
+                        {' · '}{c.path_length_m ?? '—'} m · 评分 {c.score ?? '—'}
+                      </p>
                     ))}
-                  </div>
-                  <small className="muted">{autoMast.position_selection.score_formula}</small>
-                </div>
+                    {selection.score_formula && <p>{selection.score_formula}</p>}
+                  </details>
+                </>
               )}
-              {autoMast?.position_selection?.status === 'no_solution' && (
+              {selection?.status === 'no_solution' && (
                 <small role="alert" style={{ display: 'block' }}>
                   选点无解：附近无可达恢复点，保持停车报告失败（未移动）。
                 </small>

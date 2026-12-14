@@ -1352,3 +1352,23 @@ fieldset.panel-stack { padding: 0; }
   .run-history { padding: 12px; }
   .log-drawer.expanded { height: 260px; }
 }
+
+/* 通信操作区：常用控件与状态常显，流程和数据来源按需展开。 */
+.step-block.comm-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.comm-controls > .step-head, .comm-controls > .btn-grid,
+.comm-controls > .action-button, .comm-controls > .toggle-row { margin: 0; }
+.comm-controls .step-head small, .comm-controls > small, .comm-help {
+  color: #50627a; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums;
+}
+.comm-controls [role="alert"] { color: #a32222; font-weight: 600; }
+.comm-controls > .btn-grid button { padding-inline: 4px; }
+.comm-limits { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 8px; font-size: 12px; color: #50627a; }
+.comm-limits b { color: var(--text-main); font-variant-numeric: tabular-nums; }
+.comm-help summary { color: #245da6; width: fit-content; font-weight: 600; }
+.comm-help p, .comm-legend { margin: 5px 0 0; }
+.comm-legend { padding: 0; list-style: none; }
+.comm-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 2px; }
+.strategy-picker legend { padding: 0; font-size: 12px; margin-bottom: 6px; }
+.strategy-picker .experiment-strategies { flex-wrap: wrap; gap: 4px 8px; }
+.strategy-picker .experiment-check { display: inline-flex; gap: 3px; }
+.strategy-picker input[type="checkbox"] { width: auto; margin: 0; }

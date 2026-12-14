@@ -100,11 +100,11 @@ export default function ExperimentPanel({ experiment, ensureScene, readOnly, onU
   const summary = experiment?.summary;
   const compare = summary?.strategy_compare;
   return (
-    <section className="step-block experiment-panel" aria-label="自动实验模板">
-      <div className="step-head"><span>自动实验模板</span></div>
-      <small className="muted">
-        自动切换场景并逐条件采集。中断后可续跑，已完成的条件不重跑。
-      </small>
+    <section className="step-block experiment-panel comm-controls" aria-label="自动实验模板">
+      <div className="step-head">
+        <span>自动实验模板</span>
+        {experiment && <small role="status">{PHASES[experiment.phase] || experiment.phase} · {experiment.completed}/{experiment.total}</small>}
+      </div>
       <div className="collection-grid">
         <label>实验模板
           <select value={template} disabled={readOnly || active || pending}
@@ -121,7 +121,8 @@ export default function ExperimentPanel({ experiment, ensureScene, readOnly, onU
               onChange={(e) => setValues(e.target.value)} />
           </label>
         ) : (
-          <label>策略对照
+          <fieldset className="strategy-picker">
+            <legend>策略对照</legend>
             <span className="experiment-strategies">
               {[['monitor_only', '仅监测'], ['auto_mast', '自动升杆']].map(([id, label]) => (
                 <label key={id} className="experiment-check">
@@ -133,7 +134,7 @@ export default function ExperimentPanel({ experiment, ensureScene, readOnly, onU
                 </label>
               ))}
             </span>
-          </label>
+          </fieldset>
         )}
         <label>驻留 (s)
           <input type="number" min="0.1" max="120" step="0.5" value={dwell}
@@ -144,7 +145,6 @@ export default function ExperimentPanel({ experiment, ensureScene, readOnly, onU
             disabled={readOnly || active || pending} onChange={(e) => setHz(e.target.value)} />
         </label>
       </div>
-      <small className="muted">{meta[2]}</small>
       {!active && (
         <button className="btn-primary action-button" type="button"
           disabled={readOnly || pending || (template === 'mobile' && strategies.length === 0)}
@@ -155,10 +155,15 @@ export default function ExperimentPanel({ experiment, ensureScene, readOnly, onU
       {active && (
         <button type="button" disabled={readOnly || pending}
           onClick={() => run(() => api.cancelExperiment())}>
-          取消实验（已完成条件保留，可续跑）
+          取消实验并保留进度
         </button>
       )}
       {error && <p role="alert">{error}</p>}
+      <details className="comm-help">
+        <summary>实验说明与续跑</summary>
+        <p>{meta[1]}：{meta[2]}。</p>
+        <p>运行时自动切换到对应场景并逐项采集。中断后可从实验记录续跑，跳过已完成的条件。</p>
+      </details>
       {experiment && (
         <div className="experiment-status">
           <p>
@@ -171,19 +176,14 @@ export default function ExperimentPanel({ experiment, ensureScene, readOnly, onU
           </p>
           {template !== experiment.template && (
             <small className="muted" style={{ display: 'block' }}>
-              当前下拉所选为{meta[1]}（待运行配置）；下方为
-              {TEMPLATES.find(([id]) => id === experiment.template)?.[1]
-                || experiment.template}
-              历史运行结果，不随下拉切换改变。
+              当前选择的{meta[1]}尚未运行，以下仍为上次结果。
             </small>
           )}
-          <p>
-            {PHASES[experiment.phase] || experiment.phase}
-            {' · '}{experiment.completed}/{experiment.total} 条件
-            {experiment.current_condition_id ? ` · 当前 ${experiment.current_condition_id}` : ''}
-            {experiment.resumed ? ' · 续跑' : ''}
-          </p>
-          <progress value={experiment.completed} max={experiment.total} />
+          {(experiment.current_condition_id || experiment.resumed) && <p>
+            {experiment.resumed && '续跑 '}
+            {experiment.current_condition_id && `当前条件 ${experiment.current_condition_id}`}
+          </p>}
+          <progress aria-label="实验进度" value={experiment.completed} max={experiment.total} />
           <small className="muted">{experiment.message}</small>
           <SummaryCurve curve={summary?.curve} />
           <div className="experiment-conditions">
