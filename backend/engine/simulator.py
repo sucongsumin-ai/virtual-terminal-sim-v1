@@ -471,7 +471,7 @@ class SimulationEngine:
             raise CollectionBusy("运行记录未启用，无法续跑实验")
         if getattr(self, "experiment", None) and self.experiment.active:
             raise CollectionBusy("已有自动实验正在运行")
-        run = ExperimentRun.load_for_resume(self, experiment_root(self), experiment_id)
+        run = ExperimentRun.load_checkpoint(self, experiment_root(self), experiment_id)
         if run.phase != "COMPLETED" and run.request.scene_id != self.current_scene.scene_id:
             raise CollectionBusy(f"实验场景为 {run.request.scene_id}，请先切换场景再续跑")
         self._require_auto_mast_off("续跑自动实验")
@@ -479,6 +479,7 @@ class SimulationEngine:
         if any(self.terminals[tid].state != TaskState.IDLE or self.terminals[tid].task_id
                for tid in PAIR_IDS):
             raise CollectionBusy("续跑要求两车待命")
+        run.prepare_resume()
         self.experiment = run
         return run.start()
 
@@ -618,6 +619,9 @@ class SimulationEngine:
         if req.command == CommandType.PAUSE:
             term.pause()
         elif req.command == CommandType.RESUME:
+            # 先退出选点并重规划，不能沿空路径恢复并误判到达原航点。
+            if terminal_id == ADAPTIVE_ID:
+                self.auto_mast.on_manual_intervention("人工指令 RESUME")
             term.resume()
         elif req.command == CommandType.CANCEL:
             if terminal_id in self.external_terms:
@@ -634,7 +638,7 @@ class SimulationEngine:
         elif req.command == CommandType.RECOVER:
             term.recover()
         if terminal_id == ADAPTIVE_ID and req.command in (
-                CommandType.PAUSE, CommandType.RESUME, CommandType.CANCEL, CommandType.RECOVER):
+                CommandType.PAUSE, CommandType.CANCEL, CommandType.RECOVER):
             # 人工暂停/取消/恢复优先级高于自动恢复：控制器退出且不自动 resume。
             self.auto_mast.on_manual_intervention(f"人工指令 {req.command.value}")
         return {"ok": True, "terminal_id": terminal_id, "command": req.command.value}

@@ -108,17 +108,17 @@ const TopBar = React.memo(function TopBar({
         <div className="ctrl-group">
           <span
             className="clock-label"
-            title={`电量档位：${simClock?.battery_profile === 'realistic' ? '真实功率模型（48V/24Ah，充电 1.5h）' : '演示加速（充电 +3.0%/min）'}；仿真时间按倍速推进，墙钟时间按真实流逝`}
+            title={simClock?.replay ? '历史记录时间' : `电量档位：${simClock?.battery_profile === 'realistic' ? '真实功率模型（48V/24Ah，充电 1.5h）' : '演示加速（充电 +3.0%/min）'}；仿真时间按倍速推进，墙钟时间按真实流逝`}
           >
-            {simClock?.replay ? '历史回放（只读）· 仿真 ' : '实时 · 仿真 '}{(simClock?.sim_time_s ?? 0).toFixed(1)}s · 墙钟 {(simClock?.wall_time_s ?? 0).toFixed(1)}s
+            {simClock?.replay ? '历史回放（只读）· 仿真 ' : '实时 · 仿真 '}{(simClock?.sim_time_s ?? 0).toFixed(1)}s · 墙钟 {Number.isFinite(simClock?.wall_time_s) ? `${simClock.wall_time_s.toFixed(1)}s` : '—'}
           </span>
-          <button
+          {!simClock?.replay && <button
             className={simClock?.battery_profile === 'realistic' ? 'active' : ''}
             title="切到真实功率档（续航测算用；日常演示请用演示档）"
             onClick={() => onBatteryProfileChange?.(simClock?.battery_profile === 'realistic' ? 'demo' : 'realistic')}
           >
             切{simClock?.battery_profile === 'realistic' ? '演示档' : '真实档'}
-          </button>
+          </button>}
         </div>
 
         {/* P2-4：窄屏下“全局复位”只留图标（.reset-btn .reset-text 隐藏）。 */}

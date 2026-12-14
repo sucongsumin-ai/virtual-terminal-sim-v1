@@ -568,7 +568,7 @@ export default function ControlPanel({
                 <details className="link-details">
                   <summary>链路细节（距离 / 路损 / 角误差 / 速率）</summary>
                 <div className="kv-grid">
-                  <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
+                  <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{Number.isFinite(alignment.distance_3d_m) ? `${alignment.distance_3d_m.toFixed(2)} m` : '—'}</span></div>
                   <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
                   <div className="kv-item"><span className="kv-label">总路损</span><span className="kv-val">{alignment.path_loss_db == null ? '—' : `${alignment.path_loss_db.toFixed(1)} dB`}</span></div>
                   <div className="kv-item"><span className="kv-label">质量等级</span><span className={`state-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : alignment.link_grade === '差' ? 'poor' : 'na'}`}>{alignment.link_grade || '—'}</span></div>
@@ -681,11 +681,11 @@ export default function ControlPanel({
               </small>
               <div className="btn-grid" role="group" aria-label="热力图开关">
                 <button type="button" className={heatmapVisible ? 'active' : ''}
-                  aria-pressed={heatmapVisible} disabled={heatmapLoading}
+                  aria-pressed={heatmapVisible} disabled={replayActive || heatmapLoading}
                   onClick={() => onToggleHeatmap?.(!heatmapVisible)}>
                   {heatmapVisible ? '关闭热力图' : '打开热力图'}
                 </button>
-                <button type="button" disabled={heatmapLoading || !heatmapVisible}
+                <button type="button" disabled={replayActive || heatmapLoading || !heatmapVisible}
                   onClick={() => onRefreshHeatmap?.()}>
                   {heatmapLoading ? '计算中…' : '刷新热力图'}
                 </button>

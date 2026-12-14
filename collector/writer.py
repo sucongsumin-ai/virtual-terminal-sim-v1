@@ -19,6 +19,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import threading
 import time
@@ -34,6 +35,45 @@ ODOM_HEADER = ("timestamp_mono_ms,timestamp_utc_ms,clock_offset_ms,x,y,yaw_deg,"
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _inspect_jsonl(path: Path):
+    """只读预检：仅允许末尾未完成的行被修复；已换行的坏行不能静默丢弃。"""
+    if not path.exists():
+        return [], None
+    records = []
+    with path.open("rb") as fh:
+        while True:
+            start = fh.tell()
+            line = fh.readline()
+            if not line:
+                return records, None
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                if line.endswith(b"\n"):
+                    raise ValueError(f"{path.name} 在字节 {start} 处损坏，未修改日志") from exc
+                return records, start
+            if not isinstance(record, dict):
+                raise ValueError(f"{path.name} 在字节 {start} 处不是记录对象，未修改日志")
+            records.append(record)
+            if not line.endswith(b"\n"):
+                return records, "newline"
+
+
+def _repair_tail(path: Path, repair):
+    if repair is None:
+        return
+    with path.open("r+b") as fh:
+        if repair == "newline":
+            fh.seek(0, os.SEEK_END)
+            fh.write(b"\n")
+        else:
+            fh.truncate(repair)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 class RunWriter:
@@ -72,7 +112,12 @@ class RunWriter:
         # 最终记录幂等：启动时从已有测量日志载入已有最终结局的点，
         # 同一点的最终记录只写一次（断电在日志与 checkpoint 之间也不重复）。
         self._final_point_ids: set = set()
-        self._load_existing_finals()
+        # 两份日志全部通过预检后再修复，避免一份失败时另一份已被截断。
+        measurements, meas_repair = _inspect_jsonl(self.measurements_path)
+        events, event_repair = _inspect_jsonl(self.events_path)
+        for rec in measurements:
+            if rec.get("qc_flag") in ("OK", "DEGRADED", "SKIP") and rec.get("point_id"):
+                self._final_point_ids.add(rec["point_id"])
         self._lock = threading.Lock()
         self._meas_lock = threading.Lock()
         self._event_lock = threading.Lock()
@@ -83,7 +128,16 @@ class RunWriter:
         if self._preexisting_run and not self._had_event_log:
             self._event_incomplete_reasons.append(
                 "legacy_run_without_event_log")
-        self._load_existing_events()
+        for rec in events:
+            self._events.append(rec)
+            if rec.get("event_id"):
+                self._event_ids.add(rec["event_id"])
+            if isinstance(rec.get("seq"), int):
+                self._next_event_seq = max(self._next_event_seq, rec["seq"] + 1)
+        if isinstance(event_repair, int):
+            self._event_incomplete_reasons.append("event_log_torn_tail_truncated")
+        _repair_tail(self.measurements_path, meas_repair)
+        _repair_tail(self.events_path, event_repair)
         self._odom_buf: List[str] = []
         self._odom_frames_since_flush = 0
         self._odom_total = 0
@@ -125,29 +179,6 @@ class RunWriter:
             self._write_manifest()
 
     # -- measurements --
-    def _load_existing_finals(self) -> None:
-        if not self.measurements_path.exists():
-            return
-        raw = self.measurements_path.read_bytes()
-        lines = raw.split(b"\n")
-        valid_end = 0
-        offset = 0
-        for line in lines:
-            offset += len(line) + 1
-            if not line.strip():
-                valid_end = min(offset, len(raw))
-                continue
-            try:
-                rec = json.loads(line.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                break  # 撕裂尾行：截断到上一条完整记录之后
-            valid_end = min(offset, len(raw))
-            if rec.get("qc_flag") in ("OK", "DEGRADED", "SKIP") and rec.get("point_id"):
-                self._final_point_ids.add(rec["point_id"])
-        if valid_end < len(raw):
-            with self.measurements_path.open("r+b") as fh:
-                fh.truncate(valid_end)
-
     def append_measurement(self, record: Dict[str, Any]) -> bool:
         """追加最终记录；同点已有最终记录则拒绝重复并返回 False。"""
         with self._meas_lock:
@@ -175,42 +206,6 @@ class RunWriter:
                     os.close(fd)
 
     # -- 全程统计事件日志（events.jsonl）--
-    def _load_existing_events(self) -> None:
-        if not self.events_path.exists():
-            return
-        raw = self.events_path.read_bytes()
-        lines = raw.split(b"\n")
-        valid_end = 0
-        offset = 0
-        torn = False
-        for line in lines:
-            offset += len(line) + 1
-            if not line.strip():
-                valid_end = min(offset, len(raw))
-                continue
-            try:
-                rec = json.loads(line.decode("utf-8"))
-                if not isinstance(rec, dict):
-                    raise ValueError("event is not an object")
-            except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-                torn = True
-                break  # 撕裂尾行：截断到上一条完整事件之后
-            valid_end = min(offset, len(raw))
-            self._events.append(rec)
-            if rec.get("event_id"):
-                self._event_ids.add(rec["event_id"])
-            if isinstance(rec.get("seq"), int):
-                self._next_event_seq = max(self._next_event_seq,
-                                           rec["seq"] + 1)
-        if torn:
-            if "event_log_torn_tail_truncated" not in \
-                    self._event_incomplete_reasons:
-                self._event_incomplete_reasons.append(
-                    "event_log_torn_tail_truncated")
-            if valid_end < len(raw):
-                with self.events_path.open("r+b") as fh:
-                    fh.truncate(valid_end)
-
     def append_event(self, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """追加统计事件并 fsync；同 event_id 重放拒绝重复并返回 None。
 

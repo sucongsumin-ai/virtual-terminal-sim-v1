@@ -184,7 +184,8 @@ export default function SnrChart({
       const y = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
 
       // 质量分级色带（优/中/差，展示分级）。
-      const bands = [
+      const hasGrades = Number.isFinite(th?.gradeGood) && Number.isFinite(th?.gradeFair);
+      const bands = th?.historical && !hasGrades ? [] : [
         [gradeGood, yMax, 'rgba(22,163,74,0.07)', '优'],
         [gradeFair, gradeGood, 'rgba(217,119,6,0.08)', '中'],
         [yMin, gradeFair, 'rgba(220,38,38,0.06)', '差'],

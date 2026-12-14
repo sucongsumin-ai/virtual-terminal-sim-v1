@@ -120,3 +120,30 @@ def test_mobile_strategy_compare(tmp_path):
     assert auto["stopped_s"] > 0 and monitor["stopped_s"] == 0
     assert compare["extra_task_time_s"] > 0
     assert compare["shadow_bins_mean_delta_db"] > 3  # 阴影段同位置改善（含边缘 bin 稀释）
+
+
+def test_get_export_readonly_live_and_historical(tmp_path, monkeypatch):
+    from backend import main
+    from fastapi.testclient import TestClient
+
+    engine = make_engine(tmp_path, "occlusion_compare")
+    monkeypatch.setattr(main, "engine", engine)
+    req = build_experiment(BuildRequest(template="height", values=[0.8], dwell_s=1.0))
+    engine.start_experiment(req)
+    exp = drive(engine)
+    client = TestClient(main.app)  # 不执行真实启动流程，使用临时库。
+    url = f"/api/v1/experiments/{exp.experiment_id}/export"
+    try:
+        before = json.dumps(exp.summary(), sort_keys=True)
+        data = client.get(url).json()
+        assert data["conditions"][0]["parameter_snapshot"]["sha256"]
+        assert data["conditions"][0]["samples"]
+        assert json.dumps(exp.summary(), sort_keys=True) == before
+        engine.experiment = None
+        captured = {p: p.read_bytes() for p in exp.dir.iterdir() if p.is_file()}
+        assert client.get(url).json() == data
+        assert client.get(url + "?format=csv").status_code == 200
+        assert {p: p.read_bytes() for p in exp.dir.iterdir() if p.is_file()} == captured
+    finally:
+        client.close()
+        engine.history.close()

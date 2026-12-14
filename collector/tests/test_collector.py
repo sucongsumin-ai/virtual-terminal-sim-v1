@@ -603,3 +603,29 @@ def test_statistics_torn_tail_and_seq_gap_incomplete(tmp_path):
     assert gap["retries_total"] == 1
     assert gap["statistics_complete"] is False
     assert "event_seq_gap" in gap["statistics_incomplete_reasons"]
+
+
+def test_reopen_preserves_complete_json_without_newline(tmp_path):
+    writer = RunWriter(tmp_path, "R", {})
+    writer.append_measurement({"point_id": "P1", "qc_flag": "OK"})
+    for path in (writer.events_path, writer.measurements_path):
+        path.write_bytes(path.read_bytes().rstrip(b"\r\n"))
+    resumed = RunWriter(tmp_path, "R", {})
+    assert resumed.append_measurement({"point_id": "P2", "qc_flag": "OK"})
+    for path in (resumed.events_path, resumed.measurements_path):
+        assert len([json.loads(row) for row in path.read_bytes().splitlines()]) == 2
+    assert [evt["seq"] for evt in resumed.events] == [0, 1]
+
+
+def test_reopen_never_discards_interrupted_log_with_valid_suffix(tmp_path):
+    import pytest
+    for corrupted, torn in [("events.jsonl", "measurements.jsonl"),
+                            ("measurements.jsonl", "events.jsonl")]:
+        run = tmp_path / corrupted
+        run.mkdir()
+        (run / corrupted).write_bytes(b'{}\n{"torn":\n{"after":1}\n')
+        (run / torn).write_bytes(b'{}\n{"tail":')
+        before = {p.name: p.read_bytes() for p in run.iterdir()}
+        with pytest.raises(ValueError, match=corrupted):
+            RunWriter(tmp_path, corrupted, {})
+        assert {p.name: p.read_bytes() for p in run.iterdir()} == before

@@ -452,11 +452,10 @@ def export_experiment(experiment_id: str, format: Literal["json", "csv"] = "json
         # 历史实验：从落盘 checkpoint 重建只读摘要导出（不启动运行）。
         from backend.engine.experiments import ExperimentRun, experiment_root
         try:
-            exp = ExperimentRun.load_for_resume(engine, experiment_root(engine),
+            exp = ExperimentRun.load_checkpoint(engine, experiment_root(engine),
                                                 experiment_id)
         except ValueError as exc:
             raise HTTPException(404, detail=str(exc))
-        exp.phase = "COMPLETED" if len(exp.results) == len(exp.request.conditions) else "INTERRUPTED"
     headers = {"Content-Disposition":
                f'attachment; filename="experiment-{experiment_id}.{format}"'}
     if format == "csv":
