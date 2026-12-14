@@ -1,4 +1,5 @@
 {
+  "survey": {"tx": "P01", "rx": "P07", "hint": "一楼、二楼各设固定端。跨层时可设置楼板附加损耗。", "kind": "floor", "stations": ["P01", "P07"]},
   "scene_id": "stairwell_2f",
   "name": "多层楼梯间与连廊",
   "description": "1F 前厅与充电区 (z=0.0m) → 两跑折返楼梯与半层转向平台 (z=1.8m) → 2F 连廊 (z=3.6m)",

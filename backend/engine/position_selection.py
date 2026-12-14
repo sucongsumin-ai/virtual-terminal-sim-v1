@@ -303,7 +303,7 @@ def compute_heatmap(scene, obstacles, adaptive, reference, *, step_m,
     """
     floor_idx = adaptive.floor_idx
     cells: List[Dict[str, Any]] = []
-    step = float(step_m)
+    step = max(float(step_m), 4.0 if scene.scene_id == 'open_range' else 0.0)
     gx = step / 2.0
     while gx < scene.width:
         gy = step / 2.0

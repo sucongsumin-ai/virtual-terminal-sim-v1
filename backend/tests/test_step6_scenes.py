@@ -26,7 +26,7 @@ from backend.models import TaskState, TerminalType, TerrainType
 NEW_SCENES = ("l_corridor", "high_wall_partition", "warehouse_racks",
               "occlusion_compare")
 ALL_SCENES = {"corridor_lab", "stairwell_2f", "campus_mixed",
-              "hybrid_building", *NEW_SCENES}
+              "hybrid_building", *NEW_SCENES, "open_range", "fluid_lab"}
 
 
 def _place(engine, tid, x, y, lift=0.8):
@@ -66,7 +66,7 @@ def _assert_path_clear(engine, start, goal):
                             and s["y"] < y < s["y"] + s["h"]), (x, y, s)
 
 
-def test_eight_scenes_load_switch_reset_and_spawns():
+def test_all_scenes_load_switch_reset_and_spawns():
     engine = SimulationEngine()
     ids = [s["scene_id"] for s in engine.scenes.list_summaries()]
     assert set(ids) == ALL_SCENES

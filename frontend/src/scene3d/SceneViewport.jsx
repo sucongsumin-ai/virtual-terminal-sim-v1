@@ -5,7 +5,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { buildObstacleMesh, buildSceneGroup, disposeGroup } from './sceneBuilder';
 import { createSceneTextures, disposeSceneTextures } from './sceneMaterials';
 import { applySceneLighting, createSceneLighting, fitSceneShadow } from './sceneLighting';
-import { createDogModel, createUgvModel } from './robotModels';
+import { openDevice } from '../experiments/Devices';
+import { terminalModel } from './robotModels';
 import { downloadUgvGlb } from './exportUgvGlb';
 import { collectObserveOccluders, createObserveCameraController } from './observeCamera';
 import { TERMINALS } from '../terminals';
@@ -645,6 +646,11 @@ const SceneViewport = React.memo(function SceneViewport({
     const cx = sd.width / 2;
     const cy = sd.height / 2;
     const span = Math.max(sd.width, sd.height);
+    if (sd.scene_id === 'open_range') {
+      const aspect = threeRef.current?.perspCam.aspect || 1;
+      const size = Math.max(sd.height, sd.width / Math.max(.5, aspect));
+      return { pos: new THREE.Vector3(cx, size * 1.35, cy + size * .5), target: new THREE.Vector3(cx, 0, cy) };
+    }
     // Clean 3/4 architectural sandbox vantage point framing full map including west spawns
     return {
       pos: new THREE.Vector3(cx - span * 0.06, span * 0.5, cy + span * 0.6),
@@ -761,7 +767,7 @@ const SceneViewport = React.memo(function SceneViewport({
     pmrem.dispose();
     const textures = createSceneTextures();
 
-    const perspCam = new THREE.PerspectiveCamera(44, 1, 0.1, 260);
+    const perspCam = new THREE.PerspectiveCamera(44, 1, 0.1, 1500);
     const orthoCam = new THREE.OrthographicCamera(-25, 25, 15, -15, 0.1, 200);
     const observeCtrl = createObserveCameraController();
 
@@ -784,7 +790,7 @@ const SceneViewport = React.memo(function SceneViewport({
     // Update the dog first so the existing car-dog demo can aim at its current visual pose.
     const robotDefs = ['dog_01', 'ugv_01', 'ugv_02'].map((id) => {
       const { isUgv, color } = TERMINALS[id];
-      const model = isUgv ? createUgvModel(id, color) : createDogModel();
+      const model = terminalModel(id);
       model.root.visible = false;
       scene.add(model.root);
       const statusTag = model.root.children.find((child) => child.isSprite);
@@ -915,7 +921,7 @@ const SceneViewport = React.memo(function SceneViewport({
       if (dist > 5) return;
 
       const { sceneData: sd, activeFloor: af, viewMode: vm, pickMode: picking, onMapClick: cb } = stateRef.current;
-      if (!sd || !cb || vm === 'OBSERVE' || !picking) return;
+      if (!sd) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       const ndc = new THREE.Vector2(
@@ -924,6 +930,23 @@ const SceneViewport = React.memo(function SceneViewport({
       );
       raycaster.setFromCamera(ndc, threeRef.current.activeCam);
 
+      if (!picking) {
+        const visible = robotDefs.filter(({model}) => model.root.visible);
+        const hits = raycaster.intersectObjects(visible.map(({model}) => model.root), true);
+        for (const hit of hits) {
+          let obj = hit.object;
+          if (!obj.isMesh) continue;
+          let device;
+          while (obj && obj.visible && obj.parent !== scene) {
+            device ||= obj.userData.device;
+            obj = obj.parent;
+          }
+          const item = visible.find(({model}) => obj === model.root);
+          if (item) { openDevice(device || item.id); return; }
+        }
+        return;
+      }
+      if (!cb || vm === 'OBSERVE') return;
       const floorIdx = af === 'ALL' ? 0 : Number(af);
       const floorObj = (sd.floors || []).find((f) => f.floor_idx === floorIdx);
       const planeZ = floorObj ? floorObj.elevation_z : 0.0;
@@ -1367,7 +1390,7 @@ const SceneViewport = React.memo(function SceneViewport({
             const spanNow = Math.hypot(
               visualStates.ugv_01.pose.x - visualStates.ugv_02.pose.x,
               visualStates.ugv_01.pose.y - visualStates.ugv_02.pose.y);
-            const desiredDist = THREE.MathUtils.clamp(spanNow * 1.5 + 4.8, 10, 27);
+            const desiredDist = THREE.MathUtils.clamp(spanNow * 1.5 + 4.8, 10, controls.maxDistance);
             const offset = perspCam.position.clone().sub(controls.target);
             const curDist = offset.length();
             if (curDist > 1e-4 && (desiredDist > curDist * 1.08 || curDist > desiredDist * 1.45)) {
@@ -1687,6 +1710,7 @@ const SceneViewport = React.memo(function SceneViewport({
     t.controls.enabled = !observing;
     t.pathGroup.visible = t.draftGroup.visible = true;
 
+    t.controls.maxDistance = Math.max(95, sceneData.width * 3);
     const sceneChanged = t.mapSceneId !== sceneData.scene_id;
     const prevMode = t.mapMode;
     const modeChanged = prevMode !== viewMode;

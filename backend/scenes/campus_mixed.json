@@ -1,4 +1,5 @@
 {
+  "survey": {"tx": "P01", "rx": "P02", "hint": "西北路口设固定端，沿北侧道路每隔一段距离设测点。", "kind": "panel", "stations": ["P01"], "samples": [{"point_id": "D5", "name": "5 米测点", "x": 11, "y": 6, "z": 0}, {"point_id": "D10", "name": "10 米测点", "x": 16, "y": 6, "z": 0}, {"point_id": "D15", "name": "15 米测点", "x": 21, "y": 6, "z": 0}, {"point_id": "D20", "name": "20 米测点", "x": 26, "y": 6, "z": 0}, {"point_id": "D30", "name": "30 米测点", "x": 36, "y": 6, "z": 0}, {"point_id": "D40", "name": "40 米测点", "x": 46, "y": 6, "z": 0}]},
   "scene_id": "campus_mixed",
   "name": "室外园区混合地形",
   "description": "60m × 40m 硬化闭环车道、中心广场、机器狗草坪捷径、科研南北楼地标与凹入式室外充电棚",

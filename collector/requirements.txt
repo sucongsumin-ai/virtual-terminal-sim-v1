@@ -3,3 +3,4 @@
 PyYAML>=6.0,<7.0.0
 websockets>=15.0.0,<16.0.0
 paho-mqtt>=2.1.0,<3.0.0
+pyserial>=3.5,<4.0  # lab_inputs 串口 JSON 采集

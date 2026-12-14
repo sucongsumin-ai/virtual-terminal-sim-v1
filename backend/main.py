@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from backend.adapter.platform_adapter import PlatformAdapter, StandardPlatformAdapter
 from backend.adapter.platform_v2_mqtt import PlatformV2MqttBridge
+from backend.engine.survey import SurveyRequest, predict
 from backend.engine.antenna_alignment import PAIR_IDS
 from backend.engine.auto_mast import AutoMastBusy
 from dataclasses import asdict as _dataclass_asdict
@@ -29,6 +30,7 @@ from backend.engine.link_params import backend_parameter_snapshot, backend_param
 from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.simulator import CollectionBusy, DuplicateTask, SimulationEngine
 from backend.run_history import RunHistory
+from backend.lab_api import lab_router
 from backend.models import (
     AlignmentModeRequest,
     GimbalControlRequest,
@@ -46,7 +48,7 @@ platform_v2_bridge = PlatformV2MqttBridge(engine)
 ws_clients: dict[WebSocket, asyncio.Queue] = {}
 log = logging.getLogger(__name__)
 
-FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+FRONTEND_DIST = Path(os.getenv("VTS_FRONTEND_DIST") or Path(__file__).resolve().parent.parent / "frontend" / "dist")
 
 
 def broadcast_telemetry(payload):
@@ -173,6 +175,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Virtual Terminal Simulation System (V1)", version="1.0.0", lifespan=lifespan)
 
+app.include_router(lab_router(engine))
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -193,6 +197,15 @@ def health() -> Dict[str, Any]:
 @app.get("/api/v1/platform-v2/status")
 def platform_v2_status() -> Dict[str, Any]:
     return platform_v2_bridge.get_status_summary()
+
+
+@app.post("/api/v1/scenes/{scene_id}/survey")
+def survey(scene_id: str, req: SurveyRequest):
+    with engine.lock:
+        try:
+            return predict(engine, scene_id, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/scenes")

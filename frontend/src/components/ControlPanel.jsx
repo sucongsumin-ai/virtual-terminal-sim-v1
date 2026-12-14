@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { TERMINALS } from '../terminals';
 import { CollectionPanel, RUN_STATES } from './CollectionPanel';
 import DecisionTimeline from './DecisionTimeline';
+import SurveyPanel from './SurveyPanel';
 import ExperimentPanel from './ExperimentPanel';
 
 const STATE_LABELS = {
@@ -31,6 +32,7 @@ const STATE_SHORT = {
 const PANEL_TABS = [
   // P2-8：标签页改名，“采集”是内部说法，改成“双车通信”（另外两个保持不动）。
   ['collect', '双车通信'],
+  ['survey', '场景测量'],
   ['demo', '演示与任务'],
   ['manual', '手动与测试'],
 ];
@@ -419,6 +421,9 @@ export default function ControlPanel({
       ];
     }
 
+    if (sid !== 'corridor_lab') {
+      return tpls.map(t => templateCard(t.template_id, t.name, t.waypoints.map(p => p.name).join(' → '), t.template_id));
+    }
     // Default: corridor_lab
     return [
       {
@@ -517,6 +522,7 @@ export default function ControlPanel({
         </nav>
 
         <div className="panel-scroll-body" ref={panelBodyRef}>
+          {activeTab === 'survey' && sceneData && <SurveyPanel key={sceneData.scene_id} scene={sceneData} replay={replayActive} />}
           <div className="panel-stack" hidden={activeTab !== 'collect'}>
             <section className="step-block">
               <div className="step-head">
@@ -808,7 +814,7 @@ export default function ControlPanel({
               </section>
 
               <section className="panel-stack">
-                <h2 className="panel-group-title">车狗协同</h2>
+                {demoCards.some(c => c.group === 'coop') && <h2 className="panel-group-title">车狗协同</h2>}
                 {followAvailable && <div className="step-block">
                   <div className="form-row" style={{ marginBottom: 0 }}>
                   <label htmlFor="follow-distance">跟随目标间距</label>

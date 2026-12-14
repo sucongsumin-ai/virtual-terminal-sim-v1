@@ -1,4 +1,5 @@
 {
+  "survey": {"tx": "P02", "rx": "P03", "hint": "短箱用 P02、P03，长墙用 P05、P06。可调尺寸与位置。", "kind": "box", "stations": ["P02"]},
   "scene_id": "occlusion_compare",
   "name": "长短遮挡对照",
   "description": "40 × 16 m。南车道 1.05 m 短遮挡箱（升杆后通视）与北车道 16 m 长墙（3.0 m，沿墙持续遮挡）同场对照。仿真设计值，待建筑实测核对。",

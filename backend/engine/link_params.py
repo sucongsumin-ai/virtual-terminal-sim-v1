@@ -283,9 +283,9 @@ def compact_parameter_status(snapshot: Dict[str, Any]) -> Dict[str, Any]:
 def backend_parameter_snapshot(auto_mast_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """后端实际生效参数快照：以已加载参数/指纹为准，文件变更标 stale。"""
     from backend.engine.link_model import (current_file_sha256,
-                                           load_link_config,
+                                           effective_link_config,
                                            loaded_link_config_state)
-    config = load_link_config()
+    config = effective_link_config()
     state = loaded_link_config_state() or {}
     loaded_sha = state.get("loaded_sha256")
     return build_parameter_snapshot(
@@ -304,6 +304,7 @@ _STATUS_CACHE: Dict[str, Any] = {}
 def backend_parameter_status(auto_mast_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """紧凑状态（遥测逐帧）：按文件指纹/时间戳缓存，避免逐帧重读注册表。"""
     from backend.engine.link_model import current_file_sha256, loaded_link_config_state
+    from backend.engine.device_profiles import active
     try:
         registry_stamp = REGISTRY_PATH.stat().st_mtime_ns
     except OSError:
@@ -314,7 +315,7 @@ def backend_parameter_status(auto_mast_config: Optional[Dict[str, Any]] = None) 
         collector_stamp = None
     state = loaded_link_config_state() or {}
     key = (state.get("loaded_sha256"), current_file_sha256(), registry_stamp,
-           collector_stamp,
+           collector_stamp, active(),
            tuple(sorted((auto_mast_config or {}).items())))
     if _STATUS_CACHE.get("key") == key:
         return dict(_STATUS_CACHE["status"])

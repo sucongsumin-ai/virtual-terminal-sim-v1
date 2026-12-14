@@ -117,6 +117,7 @@ class WaypointInput(BaseModel):
 
 
 class TaskRequest(BaseModel):
+    speed_limit_mps: Optional[float] = Field(default=None, ge=0.1, le=1.5)
     task_id: Optional[str] = None
     scene_id: Optional[str] = None
     task_type: TaskType

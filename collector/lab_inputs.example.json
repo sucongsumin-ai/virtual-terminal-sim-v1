@@ -1,0 +1,25 @@
+[
+  {
+    "type":"http","target":"ugv_01","name":"NAVIS 车载升降杆",
+    "url":"http://robot.example.invalid:8880/urlApi/payload/status?terminal_id=ugv_01",
+    "fields":{"height":"lift_height_m"}
+  },
+  {
+    "type":"http","target":"dog_01","name":"机器狗设备参数",
+    "url":"https://dog.example.invalid/profile",
+    "fields":{"model":"model","height":"mount.height_mm","maxSpeed":"limits.speed_mps"},
+    "scale":{"height":0.001}
+  },
+  {
+    "type":"serial","target":"ant_rx","name":"接收端天线控制器","port":"COM3","baud":115200,
+    "fields":{"gains":"gains_dB","switchMs":"switch_ms","settle":"settle_ms"}
+  },
+  {
+    "type":"uhd","target":"rx","name":"接收端 B210","serial":"REPLACE","channel":0
+  },
+  {
+    "type":"http","target":"S01-01","name":"外部测量程序","interval":0.25,
+    "url":"https://measurement.example.invalid/latest","time_field":"timestamp_ms","time_scale":0.001,
+    "fields":["power_dbm","snr_db","per_percent"]
+  }
+]

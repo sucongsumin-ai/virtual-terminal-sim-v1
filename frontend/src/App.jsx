@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, createTelemetrySocket, setReplayReadonly } from './api/client';
+import { DeviceDialog } from './experiments/Devices';
+import Center from './experiments/Center';
 import TopBar from './components/TopBar';
 import ControlPanel from './components/ControlPanel';
 import LogDrawer from './components/LogDrawer';
@@ -37,6 +39,12 @@ function getDiscreteKey(msg, obstacleKey) {
 }
 
 export default function App() {
+  const [inCenter, setInCenter] = useState(location.hash === '#experiments');
+  useEffect(() => {
+    const sync = () => setInCenter(location.hash === '#experiments');
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
   const [scenes, setScenes] = useState([]);
   const [sceneData, setSceneData] = useState(null);
   const [telemetry, setTelemetry] = useState(null);
@@ -650,8 +658,10 @@ export default function App() {
     gradeFair: linkState?.grade_snr_fair_db,
   }), [autoMast, linkState]);
 
+  if (inCenter) return <Center exit={() => { location.hash = ''; }} />;
   return (
     <div className="app-shell">
+      <DeviceDialog />
       <TopBar
         scenes={scenes}
         currentSceneId={sceneData?.scene_id}

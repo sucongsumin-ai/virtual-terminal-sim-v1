@@ -370,7 +370,7 @@ button.btn-ok {
 
 .panel-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   padding: 8px 12px;
   background: #ffffff;
@@ -394,6 +394,15 @@ button.btn-ok {
   color: #ffffff;
 }
 
+.survey-panel fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 10px; }
+.survey-panel label { font-size: 12px; color: #475569; min-width: 0; }
+.survey-panel select, .survey-panel input[type=number] { display: block; width: 100%; min-width: 0; margin-top: 4px; }
+.survey-panel small { display: block; line-height: 1.65; color: #53667a; margin: 6px 0; }
+.survey-materials { display: flex; flex-wrap: wrap; gap: 4px; }
+.survey-materials button { font-size: 12px; padding: 4px 7px; }
+.survey-panel button[type=submit] { background: var(--primary); color: white; padding: 10px; }
+.survey-panel .kv-grid { font-size: 12px; line-height: 1.9; }
+.panel-tabs .tab-btn { padding-inline: 2px; font-size: 12px; }
 .panel-scroll-body {
   flex: 1;
   min-height: 0;

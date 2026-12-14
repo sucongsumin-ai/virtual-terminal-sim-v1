@@ -1,3 +1,4 @@
+import { openDevice } from '../experiments/Devices';
 import React, { useState } from 'react';
 
 const TopBar = React.memo(function TopBar({
@@ -21,7 +22,8 @@ const TopBar = React.memo(function TopBar({
     <header className="top-bar">
       <div className="brand">
         <span>三维无线通信仿真平台</span>
-        <span className="brand-badge">V1</span>
+        <button className="btn-primary" onClick={() => { location.hash = 'experiments'; }}>通信实验中心</button>
+        <button onClick={() => openDevice("ugv_01")}>设备参数</button>
         <span
           style={{
             fontSize: 11,

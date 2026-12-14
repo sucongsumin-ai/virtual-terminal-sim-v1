@@ -279,7 +279,7 @@ class SceneLibrary:
         self._scenes.clear()
         order = ["corridor_lab", "stairwell_2f", "campus_mixed", "hybrid_building",
                  "l_corridor", "high_wall_partition", "warehouse_racks",
-                 "occlusion_compare"]
+                 "occlusion_compare", "open_range", "fluid_lab"]
         files = sorted(self.scenes_dir.glob("*.json"))
         loaded: Dict[str, SceneData] = {}
         for fp in files:

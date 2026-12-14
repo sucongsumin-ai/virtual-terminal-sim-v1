@@ -37,6 +37,12 @@ async function request(path, { signal, timeoutMs = 10000, ...options } = {}) {
 }
 
 export const api = {
+  probe: (id,serial,channel)=>request('/lab/devices/'+id+'/probe',{method:'POST',body:JSON.stringify({serial,channel}),timeoutMs:20000}),
+  devices: () => request('/lab/devices'),
+  saveDevice: (id,values,revision) => request('/lab/devices/'+id,{method:'PUT',body:JSON.stringify({values,revision})}),
+  labRun: (id,config) => request('/lab/'+id+'/simulate',{method:'POST',body:JSON.stringify(config),timeoutMs:30000}),
+  latest: (id) => request('/lab/'+id+'/latest',{timeoutMs:1500}),
+  survey: (id, data) => request(`/scenes/${id}/survey`, { method: 'POST', body: JSON.stringify(data) }),
   getScenes: () => request('/scenes'),
   getScene: (sceneId) => request(`/scenes/${sceneId}`),
   getState: () => request('/state'),

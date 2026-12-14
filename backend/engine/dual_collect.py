@@ -30,6 +30,7 @@ class Heights(BaseModel):
 
 
 class CollectRequest(BaseModel):
+    speed_limit_mps: float = Field(default=1.5, ge=0.5, le=1.5)
     scene_id: str
     mode: Literal["stationary", "mobile"] = "stationary"
     points: list[PointPair] | None = Field(default=None, min_length=1, max_length=64)
@@ -145,6 +146,7 @@ class DualCollect:
             task_id = f"{self.run_id}:{self.index}:{tid}"
             self.legs[tid] = task_id
             term.assign_task(TaskRequest(task_id=task_id, task_type=TaskType.WAYPOINT_DWELL,
+                                         speed_limit_mps=self.request.speed_limit_mps if self.index else None,
                                          waypoints=[WaypointInput(point_id="MEASURE",
                                                                   **target.model_dump(), dwell_sec=0)]),
                              scene, obstacles)
@@ -235,7 +237,10 @@ class DualCollect:
             return
         self.elapsed += dt
         self.phase_elapsed += dt
-        if self.phase_elapsed > 300:
+        limit_s = 300
+        if self.engine.current_scene.scene_id == "open_range":
+            limit_s = 60 + 340 / self.request.speed_limit_mps
+        if self.phase_elapsed > limit_s:
             self.finish("FAILED", "移动或对齐超时")
             return
         if any(t.state == TaskState.ERROR or (t.task_id is not None and t.task_id != self.legs.get(tid))

@@ -1,0 +1,36 @@
+// Browser support is limited to form validation. The Python server owns task physics.
+import schema from '../../../backend/engine/lab_schema.json' with { type: 'json' }
+export const fields = schema.fields
+export function setup(id) {
+  const { scene, config } = schema.tasks[id]
+  return { scene, config: { ...config } }
+}
+export const sceneFor = (id, c) =>
+  [c.site, c.heightSite].includes('室外试验场') ? 'open_range' : setup(id).scene
+const list = (s) => s.split(/[,，]/).map(Number)
+export function validate(id, c) {
+  for (const k of Object.keys(setup(id).config)) {
+    const [name, def, min, max, step = 1] = fields[k],
+      v = c[k]
+    if (Array.isArray(min)) {
+      if (!min.includes(v)) return name + '选项无效'
+    } else if (typeof def === 'string') {
+      if (
+        typeof v !== 'string' ||
+        list(v).length > 12 ||
+        new Set(list(v)).size !== list(v).length ||
+        list(v).length < 2 ||
+        list(v).some((x) => !(x >= min && x <= max))
+      )
+        return name + ' 请输入 2–12 个不同测点，用逗号分隔，范围 ' + min + '–' + max
+    } else if (
+      !Number.isFinite(v) ||
+      v < min ||
+      v > max ||
+      Math.abs(Math.round(v / step) - v / step) > 1e-6
+    )
+      return name + ' 范围 ' + min + '–' + max + '，步长 ' + step
+  }
+  if (c.base > c.states) return '固定状态编号不能超过状态数量'
+  if (c.lift < c.height) return '升杆目标不能低于初始高度'
+}

@@ -266,6 +266,64 @@ function segmentCrossesRects(a, b, rects, planeY, pad = 0.25) {
   return pointInRects(ix, iz, rects, pad);
 }
 
+function addSurveyEquipment(scene, floor) {
+  const spec = scene.survey;
+  if (!spec) return;
+  const lab = scene.scene_id === 'fluid_lab';
+  const range = scene.scene_id === 'open_range';
+  function box(group, x, y, z, w, d, h, color) {
+    const part = addBoxWithEdges(group, w, h, d, color);
+    part.position.set(x, z + h / 2, y);
+    return part;
+  }
+  function label(group, text, x, y, z, size) {
+    const tag = makeLabelSprite(text, 'rgba(8,91,102,.93)');
+    tag.scale.set(size, size / 4, 1);
+    tag.position.set(x, z, y);
+    group.add(tag);
+  }
+  for (const p of scene.waypoints.filter(w => spec.stations.includes(w.point_id))) {
+    const g = floor(p.floor_idx ?? 0);
+    const { x, y, z = 0 } = p;
+    box(g,x,y,z,.46,.42,.09,0x263d50);
+    box(g,x,y,z+.09,.065,.065,1.1,0xa6b6bf);
+    box(g,x,y,z+.98,.09,.38,.44,0x117b83);
+    if (lab) {
+      box(g,x,y,z+.64,.58,.45,.06,0x344d5d);
+      box(g,x,y,z+.7,.28,.22,.09,0xbcc7cc);
+      box(g,x,y-.117,z+.72,.19,.015,.035,0x143a53);
+      box(g,x,y,z+1.16,.115,.32,.035,0x61e1c6);
+    }
+    label(g,lab ? p.point_id + ' · B210' : '基站 ' + p.point_id, x,y,z+1.72,range ? 5 : 1.42);
+  }
+  const g = floor(0);
+  for (const p of spec.samples || []) {
+    box(g,p.x,p.y,p.z+.02,.26,.26,.015,0x087f85);
+    label(g,p.point_id,p.x,p.y,p.z+.38,1);
+  }
+  if (range) {
+    for (const y of [25,75,125]) {
+      box(g,150,y,.008,290,6,.012,0x657888);
+      for (const edge of [-2.85,2.85]) box(g,150,y+edge,.021,290,.12,.012,0xf7f8ec);
+      for (let x=10; x<295; x+=10) box(g,x,y,.023,4,.14,.012,0xf9d384);
+    }
+    for (const p of scene.waypoints) {
+      box(g,p.x,p.y,.04,.18,5,.018,0x72f2cc);
+      if (p.point_id !== 'TX') label(g,p.point_id,p.x,p.y+4,1,4.2);
+    }
+  }
+  if (lab) {
+    box(g,7.5,5,.01,8.5,.14,.012,0x128c91);
+    for (let x=4;x<12;x++) box(g,x,5,.026,.035,.35,.012,0x213f50);
+    box(g,7.5,9,.01,2.2,.75,.78,0x40546b);
+    box(g,7.5,9,.8,1.1,.1,.65,0x102c44);
+    box(g,7.5,8.94,.86,1,.02,.52,0x29999a);
+    label(g,'控制台',7.5,9,1.8,1.5);
+    box(g,13.2,8.5,.015,2.9,2.4,.012,0x7b908f);
+    label(g,'屏蔽测试区',13.2,8.5,1.4,2);
+  }
+}
+
 export function buildSceneGroup(sceneJson, textures) {
   const profiles = [];
   const roofVolumes = [];
@@ -502,6 +560,7 @@ export function buildSceneGroup(sceneJson, textures) {
     }
   }
 
+  addSurveyEquipment(sceneJson, getFloorGroup);
   // Preset waypoints markers
   for (const wp of sceneJson.waypoints || []) {
     const fIdx = wp.floor_idx ?? 0;
@@ -518,6 +577,7 @@ export function buildSceneGroup(sceneJson, textures) {
     ring.userData.mapOverlay = true;
     fg.add(ring);
 
+    if (sceneJson.scene_id === 'open_range') continue;
     const lbl = makeLabelSprite(wp.point_id, isDogOnly ? 'rgba(180,83,9,0.88)' : 'rgba(29,108,224,0.85)');
     // 返工：航点标签和终端状态浮标是同一个毛病——固定世界尺寸 Sprite，
     // OBSERVE 相机离得近（约 3.5 m）时 1.45 m 宽的药丸约 300 px，横在画面中央挡天线和杆。

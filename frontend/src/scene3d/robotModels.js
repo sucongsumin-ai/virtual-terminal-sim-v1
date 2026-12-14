@@ -1,3 +1,4 @@
+import { TERMINALS } from '../terminals';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -248,6 +249,16 @@ function getPhasedArrayTexture() {
 
 function shortestAngleDiffDeg(a, b) {
   return ((((b - a) % 360) + 540) % 360) - 180;
+}
+
+// Both views resolve the same terminal identity, chassis, payload and colour.
+export function terminalModel(id, role = id === 'ugv_01' ? 'tx' : 'rx') {
+  const { isUgv, color } = TERMINALS[id];
+  const model = isUgv ? createUgvModel(id, color) : createDogModel();
+  model.root.name = id;
+  model.root.userData.device = id;
+  if (model.beamAnchor) model.beamAnchor.parent.userData.device = 'ant_' + role;
+  return model;
 }
 
 export function createUgvModel(terminalId, accentColor) {

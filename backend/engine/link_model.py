@@ -87,6 +87,19 @@ def current_file_sha256(path: Optional[Path] = None) -> Optional[str]:
     return digest
 
 
+def effective_link_config():
+    from backend.engine.device_profiles import active, radio_config
+    return radio_config(load_link_config(), active())
+
+
+def pattern_loss(error, width, cap, pattern):
+    if not pattern or error is None:
+        return _align_loss_db(error, width, cap)
+    x = min(18., abs(error) / 10)
+    i = min(int(x), 17)
+    return pattern[i] + (pattern[i + 1] - pattern[i]) * (x - i)
+
+
 def _align_loss_db(angle_error_deg: Optional[float], beamwidth_deg: float, cap_db: float) -> float:
     # 对准角误差缺失（两板面中心重合的退化情形）按最差计，封顶处理。
     error = 90.0 if angle_error_deg is None else abs(angle_error_deg)
@@ -117,14 +130,14 @@ def compute_link(
     误差；``los_status`` 为 ``"LoS"`` 或 ``"NLoS"``；``wall_count`` 为穿墙数
     （缺省时按 ``los_status`` 二值兼容：NLoS 计首堵 15 dB，不破坏旧调用）。
     """
-    cfg = config if config is not None else load_link_config()
+    cfg = config if config is not None else effective_link_config()
     freq_mhz = cfg["frequency_ghz"] * 1000.0
     bandwidth_hz = cfg["bandwidth_mhz"] * 1e6
     distance_km = max(float(distance_m), 0.1) / 1000.0
 
     path_loss_fs = 32.44 + 20.0 * math.log10(freq_mhz) + 20.0 * math.log10(distance_km)
-    align_loss_a = _align_loss_db(angle_error_a_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"])
-    align_loss_b = _align_loss_db(angle_error_b_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"])
+    align_loss_a = pattern_loss(angle_error_a_deg, cfg["beamwidth_3db_deg"], cfg["align_loss_cap_db"], cfg.get("tx_pattern"))
+    align_loss_b = pattern_loss(angle_error_b_deg, cfg.get("rx_beamwidth_deg", cfg["beamwidth_3db_deg"]), cfg["align_loss_cap_db"], cfg.get("rx_pattern"))
     align_loss = align_loss_a + align_loss_b
     if los_status == "NLoS":
         walls = 1 if wall_count is None else max(1, wall_count)
@@ -182,7 +195,7 @@ def compute_link(
         "grade_snr_good_db": grade_good,
         "grade_snr_fair_db": grade_fair,
         "link_margin_grade_db": round(snr_db - grade_good, 2),
-        "parameter_source_label": "模型假设·未核实",
+        "parameter_source_label": cfg.get("source", "模型假设·未核实"),
     }
 
 

@@ -1,4 +1,5 @@
 {
+  "survey": {"tx": "P01", "rx": "P09", "hint": "从大厅到室外汇合区，比较玻璃幕墙与不同墙体的损耗。", "kind": "facade", "stations": ["P01"], "samples": [{"point_id": "IN", "name": "幕墙内侧", "x": 16, "y": 13, "z": 1.2}, {"point_id": "OUT", "name": "幕墙外侧", "x": 25, "y": 13, "z": 0}]},
   "scene_id": "hybrid_building",
   "name": "室内外一体化综合场景",
   "description": "科研楼 1F 开阔大厅 (z=1.2m) → 主入口门厅 + 西侧无障碍坡道 (双终端) + 东侧台阶 (仅机器狗) → 室外前广场与汇合区 (z=0.0m)",

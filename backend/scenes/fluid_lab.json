@@ -1,0 +1,277 @@
+{
+  "dual_align_route": [[5,6],[10,6],[10,1.5]],
+  "survey": {"tx": "TX", "rx": "RX", "hint": "固定收发台可独立试算。S1、S2 位于屏蔽测试区。", "kind": "panel", "stations": ["TX", "RX"]},
+  "scene_id": "fluid_lab",
+  "name": "流态天线通信实验室",
+  "description": "净高 4 米，固定收发台、可换遮挡板、屏蔽测试区和控制台。",
+  "width": 15,
+  "height": 10,
+  "grid_resolution": 0.25,
+  "floors": [
+    {
+      "floor_id": "1F",
+      "floor_idx": 0,
+      "elevation_z": 0,
+      "name": "流态天线通信实验室"
+    }
+  ],
+  "zones": [
+    {
+      "id": "lab_floor",
+      "terrain": "FLAT_ROAD",
+      "x": 0,
+      "y": 0,
+      "w": 15,
+      "h": 10,
+      "z_start": 0,
+      "z_end": 0,
+      "floor_idx": 0,
+      "label": "流态天线通信实验室"
+    },
+    {
+      "id": "dock",
+      "terrain": "CHARGING_ZONE",
+      "x": 1,
+      "y": 1,
+      "w": 3,
+      "h": 2,
+      "z_start": 0,
+      "z_end": 0,
+      "floor_idx": 0,
+      "label": "充电区"
+    }
+  ],
+  "structures": [
+    {
+      "type": "wall",
+      "x": 0,
+      "y": 0,
+      "w": 15,
+      "h": 0.2,
+      "z": 0,
+      "floor_idx": 0,
+      "blocks": true,
+      "label": "南墙",
+      "height_z": 4
+    },
+    {
+      "type": "wall",
+      "x": 0,
+      "y": 9.8,
+      "w": 15,
+      "h": 0.2,
+      "z": 0,
+      "floor_idx": 0,
+      "blocks": true,
+      "label": "北墙",
+      "height_z": 4
+    },
+    {
+      "type": "wall",
+      "x": 0,
+      "y": 0,
+      "w": 0.2,
+      "h": 10,
+      "z": 0,
+      "floor_idx": 0,
+      "blocks": true,
+      "label": "西墙",
+      "height_z": 4
+    },
+    {
+      "type": "wall",
+      "x": 14.8,
+      "y": 0,
+      "w": 0.2,
+      "h": 10,
+      "z": 0,
+      "floor_idx": 0,
+      "blocks": true,
+      "label": "东墙",
+      "height_z": 4
+    },
+    {
+      "type": "wall",
+      "x": 11.5,
+      "y": 7,
+      "w": 3.3,
+      "h": 0.2,
+      "z": 0,
+      "floor_idx": 0,
+      "blocks": true,
+      "label": "屏蔽区隔板",
+      "height_z": 2.4
+    },
+    {
+      "type": "wall",
+      "x": 11.5,
+      "y": 8,
+      "w": 0.2,
+      "h": 1.8,
+      "z": 0,
+      "floor_idx": 0,
+      "blocks": true,
+      "label": "屏蔽区侧板",
+      "height_z": 2.4
+    }
+  ],
+  "portals": [],
+  "spawns": {
+    "ugv_01": {
+      "x": 5,
+      "y": 3,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    "ugv_02": {
+      "x": 8,
+      "y": 3,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    "dog_01": {
+      "x": 3,
+      "y": 8,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
+  },
+  "charging_points": [
+    {
+      "id": "dock",
+      "name": "充电位",
+      "x": 2.5,
+      "y": 2,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
+  ],
+  "waypoints": [
+    {
+      "point_id": "TX",
+      "name": "发射台",
+      "terrain": "FLAT_ROAD",
+      "x": 3,
+      "y": 5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "RX",
+      "name": "接收台",
+      "terrain": "FLAT_ROAD",
+      "x": 12,
+      "y": 5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "M1",
+      "name": "近端测点",
+      "terrain": "FLAT_ROAD",
+      "x": 5,
+      "y": 5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "M2",
+      "name": "远端测点",
+      "terrain": "FLAT_ROAD",
+      "x": 10,
+      "y": 5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "S1",
+      "name": "屏蔽区西端",
+      "terrain": "FLAT_ROAD",
+      "x": 12.3,
+      "y": 8.5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "S2",
+      "name": "屏蔽区东端",
+      "terrain": "FLAT_ROAD",
+      "x": 14,
+      "y": 8.5,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
+  ],
+  "templates": [
+    {
+      "template_id": "fluid_lab_ugv_01",
+      "terminal_id": "ugv_01",
+      "name": "近端定位",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "M1",
+          "name": "近端测点",
+          "terrain": "FLAT_ROAD",
+          "x": 5,
+          "y": 5,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        }
+      ]
+    },
+    {
+      "template_id": "fluid_lab_ugv_02",
+      "terminal_id": "ugv_02",
+      "name": "远端定位",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "M2",
+          "name": "远端测点",
+          "terrain": "FLAT_ROAD",
+          "x": 10,
+          "y": 5,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        }
+      ]
+    },
+    {
+      "template_id": "fluid_lab_dog_01",
+      "terminal_id": "dog_01",
+      "name": "屏蔽区巡检",
+      "task_type": "TERRAIN_REACH",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "S1",
+          "name": "屏蔽区西端",
+          "terrain": "FLAT_ROAD",
+          "x": 12.3,
+          "y": 8.5,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,296 @@
+{
+  "survey": {"tx": "TX", "rx": "D100", "hint": "测距基站与直线测点，可切换至 A、B 两条平行车道。", "kind": "panel", "stations": ["TX"]},
+  "scene_id": "open_range",
+  "name": "室外开阔通信试验场",
+  "description": "两条平行车道相距 100 米，独立测距线覆盖 5 至 200 米。",
+  "width": 300,
+  "height": 150,
+  "grid_resolution": 1,
+  "floors": [
+    {
+      "floor_id": "1F",
+      "floor_idx": 0,
+      "elevation_z": 0,
+      "name": "室外开阔通信试验场"
+    }
+  ],
+  "zones": [
+    {
+      "id": "outdoor_range",
+      "terrain": "FLAT_ROAD",
+      "x": 0,
+      "y": 0,
+      "w": 300,
+      "h": 150,
+      "z_start": 0,
+      "z_end": 0,
+      "floor_idx": 0,
+      "label": "室外开阔通信试验场"
+    },
+    {
+      "id": "dock",
+      "terrain": "CHARGING_ZONE",
+      "x": 1,
+      "y": 1,
+      "w": 3,
+      "h": 2,
+      "z_start": 0,
+      "z_end": 0,
+      "floor_idx": 0,
+      "label": "充电区"
+    }
+  ],
+  "structures": [],
+  "portals": [],
+  "spawns": {
+    "ugv_01": {
+      "x": 5,
+      "y": 4,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    "ugv_02": {
+      "x": 8,
+      "y": 4,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    "dog_01": {
+      "x": 3,
+      "y": 8,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
+  },
+  "charging_points": [
+    {
+      "id": "dock",
+      "name": "充电位",
+      "x": 2.5,
+      "y": 2,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
+  ],
+  "waypoints": [
+    {
+      "point_id": "A1",
+      "name": "A 道起点",
+      "terrain": "FLAT_ROAD",
+      "x": 20,
+      "y": 25,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "B1",
+      "name": "B 道起点",
+      "terrain": "FLAT_ROAD",
+      "x": 20,
+      "y": 125,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "A2",
+      "name": "A 道终点",
+      "terrain": "FLAT_ROAD",
+      "x": 120,
+      "y": 25,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "B2",
+      "name": "B 道终点",
+      "terrain": "FLAT_ROAD",
+      "x": 120,
+      "y": 125,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "TX",
+      "name": "测距基站",
+      "terrain": "FLAT_ROAD",
+      "x": 30,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D5",
+      "name": "5 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 35,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D10",
+      "name": "10 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 40,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D20",
+      "name": "20 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 50,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D50",
+      "name": "50 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 80,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D100",
+      "name": "100 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 130,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D150",
+      "name": "150 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 180,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    },
+    {
+      "point_id": "D200",
+      "name": "200 米测点",
+      "terrain": "FLAT_ROAD",
+      "x": 230,
+      "y": 75,
+      "z": 0,
+      "yaw": 0,
+      "floor_idx": 0
+    }
+  ],
+  "templates": [
+    {
+      "template_id": "open_range_ugv_01",
+      "terminal_id": "ugv_01",
+      "name": "A 道直行",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "A1",
+          "name": "A 道起点",
+          "terrain": "FLAT_ROAD",
+          "x": 20,
+          "y": 25,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        },
+        {
+          "point_id": "A2",
+          "name": "A 道终点",
+          "terrain": "FLAT_ROAD",
+          "x": 120,
+          "y": 25,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        }
+      ]
+    },
+    {
+      "template_id": "open_range_ugv_02",
+      "terminal_id": "ugv_02",
+      "name": "B 道直行",
+      "task_type": "WAYPOINT_DWELL",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "B1",
+          "name": "B 道起点",
+          "terrain": "FLAT_ROAD",
+          "x": 20,
+          "y": 125,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        },
+        {
+          "point_id": "B2",
+          "name": "B 道终点",
+          "terrain": "FLAT_ROAD",
+          "x": 120,
+          "y": 125,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        }
+      ]
+    },
+    {
+      "template_id": "open_range_dog_01",
+      "terminal_id": "dog_01",
+      "name": "测距线巡检",
+      "task_type": "TERRAIN_REACH",
+      "loop_count": 1,
+      "waypoints": [
+        {
+          "point_id": "D5",
+          "name": "5 米测点",
+          "terrain": "FLAT_ROAD",
+          "x": 35,
+          "y": 75,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        },
+        {
+          "point_id": "D20",
+          "name": "20 米测点",
+          "terrain": "FLAT_ROAD",
+          "x": 50,
+          "y": 75,
+          "z": 0,
+          "yaw": 0,
+          "floor_idx": 0,
+          "dwell_sec": 2
+        }
+      ]
+    }
+  ]
+}

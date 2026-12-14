@@ -1,4 +1,5 @@
 {
+  "survey": {"tx": "P02", "rx": "P04", "hint": "对比不同货架排数、间距和材料下的信号。", "kind": "rack", "stations": ["P02"]},
   "scene_id": "warehouse_racks",
   "name": "仓库货架多遮挡",
   "description": "36 × 22 m。3 排 2.4 m 高货架、巷道净宽 2.8 m，横向通道宽 3.0 m；南北对测射线穿 3 排货架。仿真设计值，待建筑实测核对。",

@@ -1,0 +1,620 @@
+{
+  "fields": {
+    "site": [
+      "实验场景",
+      "实验室",
+      [
+        "实验室",
+        "室外试验场"
+      ]
+    ],
+    "heightSite": [
+      "实验场景",
+      "矮墙遮挡",
+      [
+        "矮墙遮挡",
+        "室外试验场"
+      ]
+    ],
+    "freq": [
+      "中心频率 GHz",
+      2.4,
+      0.1,
+      6,
+      0.01
+    ],
+    "power": [
+      "发射功率 dBm",
+      0,
+      -30,
+      30
+    ],
+    "gain": [
+      "单端增益 dBi",
+      2,
+      0,
+      20
+    ],
+    "bw": [
+      "带宽 MHz",
+      20,
+      1,
+      56
+    ],
+    "height": [
+      "天线高度 m",
+      1.2,
+      0.8,
+      2.5,
+      0.1
+    ],
+    "rate": [
+      "采样次数 / 秒",
+      5,
+      1,
+      10
+    ],
+    "repeats": [
+      "重复轮数",
+      1,
+      1,
+      5
+    ],
+    "states": [
+      "状态数量",
+      4,
+      2,
+      8
+    ],
+    "base": [
+      "固定状态编号",
+      1,
+      1,
+      8
+    ],
+    "switchMs": [
+      "切换耗时 ms",
+      30,
+      1,
+      300
+    ],
+    "settle": [
+      "稳定等待 ms",
+      15,
+      1,
+      200
+    ],
+    "deadline": [
+      "限时 ms",
+      50,
+      1,
+      500
+    ],
+    "interference": [
+      "干扰接收功率 dBm",
+      -52,
+      -110,
+      -30
+    ],
+    "heights": [
+      "接收高度 m",
+      "0.8,1.2,1.8,2.5",
+      0.3,
+      3
+    ],
+    "distances": [
+      "测距点 m",
+      "5,10,20,50,100",
+      1,
+      240
+    ],
+    "carrier": [
+      "接收端",
+      "支架",
+      [
+        "支架",
+        "机器车",
+        "机器狗"
+      ]
+    ],
+    "angle": [
+      "偏转角 °",
+      40,
+      5,
+      90
+    ],
+    "glass": [
+      "玻璃损耗 dB",
+      5,
+      0,
+      60
+    ],
+    "concrete": [
+      "墙体损耗 dB",
+      23,
+      0,
+      60
+    ],
+    "rack": [
+      "货架损耗 dB",
+      14,
+      0,
+      60
+    ],
+    "speed": [
+      "移动速度 m/s",
+      1.5,
+      0.5,
+      5,
+      0.1
+    ],
+    "gap": [
+      "双车间距 m",
+      100,
+      5,
+      120
+    ],
+    "drift": [
+      "间距波动 ±m",
+      0.2,
+      0,
+      2,
+      0.1
+    ],
+    "tracking": [
+      "对准方式",
+      "对比",
+      [
+        "对比",
+        "固定",
+        "自动"
+      ]
+    ],
+    "threshold": [
+      "合格信噪比 dB",
+      15,
+      0,
+      50
+    ],
+    "tilt": [
+      "俯仰幅度 °",
+      15,
+      1,
+      30
+    ],
+    "relay": [
+      "中继位置 Y (m)",
+      15,
+      12.8,
+      16,
+      0.1
+    ],
+    "delay": [
+      "转发处理 ms",
+      3,
+      0,
+      50
+    ],
+    "hold": [
+      "连续达标 s",
+      1,
+      0.2,
+      3,
+      0.1
+    ],
+    "timeout": [
+      "恢复限时 s",
+      25,
+      2,
+      60
+    ],
+    "lift": [
+      "升杆目标 m",
+      2.5,
+      0.8,
+      2.5,
+      0.1
+    ],
+    "spacing": [
+      "测点间隔 m",
+      3,
+      1,
+      6
+    ],
+    "penalty": [
+      "弱信号每秒额外代价",
+      8,
+      0,
+      20
+    ]
+  },
+  "tasks": {
+    "S01-01": {
+      "scene": "fluid_lab",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "site": "实验室",
+        "states": 4,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "接收功率（dBm）",
+        "信噪比（dB）",
+        "误包率（%）"
+      ]
+    },
+    "S01-02": {
+      "scene": "fluid_lab",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "site": "实验室",
+        "states": 4,
+        "base": 1,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "选态增益（dB）",
+        "有效吞吐量（Mbit/s）",
+        "误包率（%）"
+      ]
+    },
+    "S01-03": {
+      "scene": "fluid_lab",
+      "config": {
+        "switchMs": 30,
+        "settle": 15,
+        "deadline": 50,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "切换时间（ms）",
+        "稳定时间（ms）",
+        "切换成功率（%）"
+      ]
+    },
+    "S01-04": {
+      "scene": "fluid_lab",
+      "config": {
+        "states": 4,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "信道响应",
+        "相关系数绝对值"
+      ]
+    },
+    "S01-05": {
+      "scene": "fluid_lab",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "states": 4,
+        "base": 1,
+        "interference": -52,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "信干噪比（dB）",
+        "误包率（%）",
+        "有效吞吐量（Mbit/s）"
+      ]
+    },
+    "S02-01": {
+      "scene": "occlusion_compare",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "heightSite": "矮墙遮挡",
+        "heights": "0.8,1.2,1.8,2.5",
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "接收功率（dBm）",
+        "信噪比（dB）",
+        "均方根时延扩展（ns）"
+      ]
+    },
+    "S02-02": {
+      "scene": "open_range",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "distances": "5,10,20,50,100",
+        "carrier": "支架",
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "路径损耗（dB）",
+        "接收功率（dBm）",
+        "信噪比（dB）"
+      ]
+    },
+    "S02-03": {
+      "scene": "fluid_lab",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "site": "实验室",
+        "angle": 40,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "方位角（°）",
+        "接收功率（dBm）",
+        "对准损耗（dB）"
+      ]
+    },
+    "S02-04": {
+      "scene": "fluid_lab",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "glass": 5,
+        "concrete": 23,
+        "rack": 14,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "遮挡损耗（dB）",
+        "信噪比（dB）",
+        "均方根时延扩展（ns）"
+      ]
+    },
+    "S03-01": {
+      "scene": "open_range",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "gap": 100,
+        "drift": 0.2,
+        "angle": 40,
+        "tracking": "对比",
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "间距误差（m）",
+        "对准误差（°）",
+        "信噪比（dB）",
+        "单程传播时延（ns）",
+        "多普勒频移（Hz）"
+      ]
+    },
+    "S03-02": {
+      "scene": "open_range",
+      "config": {
+        "freq": 2.4,
+        "height": 1.2,
+        "speed": 1.5,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "径向速度（m/s）",
+        "多普勒频移（Hz）",
+        "多普勒扩展（Hz）"
+      ]
+    },
+    "S03-03": {
+      "scene": "campus_mixed",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "states": 4,
+        "base": 1,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "信噪比（dB）",
+        "选态增益（dB）",
+        "切换次数（次）",
+        "误包率（%）"
+      ]
+    },
+    "S03-04": {
+      "scene": "l_corridor",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "threshold": 22,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "路径损耗（dB）",
+        "信噪比（dB）",
+        "均方根时延扩展（ns）",
+        "低质量时长（s）"
+      ]
+    },
+    "S04-01": {
+      "scene": "hybrid_building",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "tilt": 15,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "姿态角（°）",
+        "接收功率（dBm）",
+        "信噪比（dB）",
+        "误包率（%）"
+      ]
+    },
+    "S04-02": {
+      "scene": "corridor_lab",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "tilt": 15,
+        "states": 4,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "对准误差（°）",
+        "信噪比波动（dB）",
+        "误包率（%）"
+      ]
+    },
+    "S04-03": {
+      "scene": "high_wall_partition",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "relay": 15,
+        "delay": 3,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "端到端时延（ms）",
+        "端到端送达率（%）",
+        "有效吞吐量（Mbit/s）"
+      ]
+    },
+    "S04-04": {
+      "scene": "stairwell_2f",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "接收功率（dBm）",
+        "路径损耗（dB）",
+        "信噪比（dB）",
+        "误包率（%）"
+      ]
+    },
+    "S05-01": {
+      "scene": "high_wall_partition",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "threshold": 30,
+        "states": 4,
+        "angle": 30,
+        "lift": 2.5,
+        "hold": 1,
+        "timeout": 25,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "恢复时间（s）",
+        "恢复成功率（%）",
+        "信噪比提升（dB）",
+        "恢复移动距离（m）"
+      ]
+    },
+    "S05-02": {
+      "scene": "warehouse_racks",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "threshold": 15,
+        "spacing": 3,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "接收功率（dBm）",
+        "信噪比（dB）",
+        "测点覆盖率（%）",
+        "地图预测误差（dB）"
+      ]
+    },
+    "S05-03": {
+      "scene": "campus_mixed",
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.5,
+        "threshold": 20,
+        "penalty": 8,
+        "rate": 5,
+        "repeats": 1
+      },
+      "metrics": [
+        "路线长度（m）",
+        "任务耗时（s）",
+        "低质量时长（s）",
+        "误包率（%）"
+      ]
+    }
+  }
+}

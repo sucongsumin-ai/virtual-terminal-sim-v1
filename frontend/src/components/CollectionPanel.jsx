@@ -11,7 +11,9 @@ const emptyPair = () => ({ ugv_01: '', ugv_02: '' });
 
 export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
   const [mode, setMode] = useState('stationary');
-  const [custom, setCustom] = useState(false);
+  const [scheme, setScheme] = useState('preset');
+  const custom = scheme === 'custom';
+  const [speed, setSpeed] = useState(1.5);
   const [points, setPoints] = useState([emptyPair(), emptyPair()]);
   const [settings, setSettings] = useState({ height1: 0.8, height2: 0.8, threshold: 2, dwell: 3, hz: 5 });
   const [pending, setPending] = useState(false);
@@ -41,12 +43,16 @@ export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
       return;
     }
     if (active || !scene) return;
-    const route = custom ? points.map(pair => Object.fromEntries(cars.map(id => {
+    const parallel = ['1', '2'].map(n => ({
+      ugv_01: waypoints.find(w => w.point_id === 'A' + n),
+      ugv_02: waypoints.find(w => w.point_id === 'B' + n),
+    }));
+    const route = scheme === 'parallel' ? parallel : custom ? points.map(pair => Object.fromEntries(cars.map(id => {
       const value = pair[id];
       return [id, value === 'spawn' ? scene.spawns[id] : value ? waypoints[Number(value) - 1] : null];
     }))) : undefined;
     run(() => api.startCollection({
-      scene_id: scene.scene_id, mode, points: route,
+      scene_id: scene.scene_id, mode, points: route, speed_limit_mps: Number(speed),
       heights: { ugv_01: Number(settings.height1), ugv_02: Number(settings.height2) },
       alignment_threshold_deg: Number(settings.threshold), dwell_s: Number(settings.dwell), sample_hz: Number(settings.hz),
     }));
@@ -58,11 +64,15 @@ export function CollectionPanel({ scene, collection, onUpdate, onResync }) {
           <label>采集模式<select value={mode} disabled={active || pending} onChange={e => setMode(e.target.value)}>
             <option value="stationary">定点驻留</option><option value="mobile">移动连续</option>
           </select></label>
-          <label>点位方案<select value={custom ? 'custom' : 'preset'} disabled={active || pending}
-            onChange={e => setCustom(e.target.value === 'custom')}>
-            <option value="preset">当前场景预设</option><option value="custom">自定义点位对</option>
+          <label>点位方案<select value={scheme} disabled={active || pending}
+            onChange={e => { setScheme(e.target.value); if (e.target.value === 'parallel') setMode('mobile'); }}>
+            <option value="preset">当前场景预设</option>
+            {scene?.scene_id === 'open_range' && <option value="parallel">100 米平行车道</option>}<option value="custom">自定义点位对</option>
           </select></label>
         </div>
+        {scene?.scene_id === 'open_range' && <label>起点后限速（m/s）
+          <input type="number" min="0.5" max="1.5" step="0.1" required disabled={active || pending}
+            value={speed} onChange={e => setSpeed(e.target.value)} /></label>}
         {custom && <div className="collection-points">
           {points.map((pair, index) => <div className="collection-grid" key={index}>
             {cars.map(id => <label key={id}>{index + 1} · {id}

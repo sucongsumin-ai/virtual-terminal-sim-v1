@@ -10,6 +10,7 @@ from backend.engine.scene_loader import SceneData
 from backend.engine.task_summary import TASK_NAMES, terminal_summary, waypoint_label
 from backend.engine.traffic import ParkingUnavailable
 from backend.engine.battery_model import BatteryModel
+from backend.engine.device_profiles import active
 from backend.models import (
     AlertInfo,
     DynamicObstacle,
@@ -65,6 +66,7 @@ class VirtualTerminal:
         self.floor_idx: int = 0
         self.speed_mps: float = 0.0
         self.speed_scale: float = 1.0
+        self.speed_limit_mps = None
         # 电量双档（方案 §2.4）：demo（默认，既有加速值）| realistic（真实功率模型）。
         # 能量积分一律用 dt_sim（仿真秒）× 真实功率，倍速只缩放 dt_sim。
         # battery_pct 是与模型同步的 property：外部直接赋值（如故障注入、
@@ -224,6 +226,7 @@ class VirtualTerminal:
         self._obstacle_resume_state: Optional[TaskState] = None
         self.task_id = None
         self.task_type = None
+        self.speed_limit_mps = None
         self.waypoints = []
         self.current_wp_idx = 0
         self.total_loops = 0
@@ -356,6 +359,7 @@ class VirtualTerminal:
         self.alert = None
         self.task_id = req.task_id or f"T_{int(time.time())}_{uuid.uuid4().hex[:4].upper()}"
         self.task_type = req.task_type
+        self.speed_limit_mps = req.speed_limit_mps
         self.waypoints = resolved_wps
         self.total_loops = max(1, req.loop_count)
         self.current_loop = 1
@@ -628,6 +632,7 @@ class VirtualTerminal:
             self._suspended_task = {
                 "task_id": self.task_id,
                 "task_type": self.task_type,
+                "speed_limit_mps": self.speed_limit_mps,
                 "waypoints": list(self.waypoints),
                 "current_wp_idx": self.current_wp_idx,
                 "current_loop": self.current_loop,
@@ -734,9 +739,10 @@ class VirtualTerminal:
 
         # Smoothly actuate UGV lift & dual-axis gimbal with realistic max angular rates
         if self.terminal_type == TerminalType.UGV:
-            self.lift_height = _move_towards(self.lift_height, self.target_lift_height, MAST_SPEED_MPS * dt)
+            params = active().get(self.terminal_id, {})
+            self.lift_height = _move_towards(self.lift_height, self.target_lift_height, params.get("liftRate", MAST_SPEED_MPS) * dt)
             yaw, pitch = pair_gimbal_target or (self.target_gimbal_yaw, self.target_gimbal_pitch)
-            self.gimbal_yaw = _move_angle_towards(self.gimbal_yaw, yaw, 60.0 * dt)
+            self.gimbal_yaw = _move_angle_towards(self.gimbal_yaw, yaw, params.get("yawRate", 60.0) * dt)
             self.gimbal_pitch = _move_towards(self.gimbal_pitch, pitch, 45.0 * dt)
             if pair_gimbal_target is None:
                 self._step_manual_gimbal(dt)
@@ -859,6 +865,9 @@ class VirtualTerminal:
         if is_last and horiz_dist < 1.2:
             max_speed = max(0.3, max_speed * (horiz_dist / 1.2))
 
+        max_speed = min(max_speed, active().get(self.terminal_id, {}).get("maxSpeed", max_speed))
+        if self.speed_limit_mps is not None:
+            max_speed = min(max_speed, self.speed_limit_mps)
         max_speed *= max(0.0, min(1.0, self.speed_scale))
         if max_speed <= 0.01:
             self.speed_mps = 0.0
@@ -1069,6 +1078,7 @@ class VirtualTerminal:
         self._returning_to_spawn = False
         self.task_id = saved["task_id"]
         self.task_type = saved["task_type"]
+        self.speed_limit_mps = saved.get("speed_limit_mps")
         self.waypoints = saved["waypoints"]
         self.current_wp_idx = saved["current_wp_idx"]
         self.current_loop = saved["current_loop"]

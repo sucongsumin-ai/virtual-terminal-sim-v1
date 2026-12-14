@@ -1,0 +1,110 @@
+.dp-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  background: #0f284766;
+  display: grid;
+  place-items: center;
+  font:
+    13px/1.55 'Microsoft YaHei',
+    sans-serif;
+  color: #233a54;
+}
+.dp-body {
+  background: white;
+  width: min(800px, 96vw);
+  max-height: 94vh;
+  overflow: auto;
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: 0 20px 80px #15335140;
+}
+.dp-head,
+.dp-tabs,
+.dp-actions,
+.device-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dp-head {
+  justify-content: space-between;
+  font-size: 17px;
+}
+.dp-tabs,
+.dp-status,
+.dp-actions,
+.dp-foot,
+.profile-note,
+.device-quick {
+  margin-top: 12px;
+}
+.dp-status,
+.profile-note,
+.dp-body [role='alert'] {
+  padding: 10px;
+  background: #edf6ff;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.dp-body [role='alert'] {
+  background: #fff2da;
+  color: #93400d;
+  margin-top: 8px;
+}
+.dp-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.dp-fields .wide {
+  grid-column: 1/-1;
+}
+.dp-fields input {
+  display: block;
+  width: 100%;
+  padding: 7px;
+  border: 1px solid #bfcede;
+  border-radius: 5px;
+  margin-top: 3px;
+}
+.dp-fields small,
+.dp-foot,
+.profile-note {
+  font-size: 12px;
+  color: #526c84;
+}
+.dp-fields small {
+  overflow-wrap: anywhere;
+}
+.dp-actions {
+  position: sticky;
+  bottom: -18px;
+  padding: 10px 0;
+  background: white;
+  justify-content: flex-end;
+}
+.ec .device-quick button {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.ec .ec-values button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ec .ec-values button svg {
+  display: block;
+}
+.ec .ec-values strong {
+  font-size: 16px;
+}
+.dp-live {
+  margin-top: 10px;
+}
+@media (max-width: 1150px) {
+  .ec .ec-values button {
+    min-width: 90px;
+  }
+}

@@ -1,4 +1,5 @@
 {
+  "survey": {"tx": "P01", "rx": "P05", "hint": "电梯厅设固定端，沿走廊布点，可在链路中间加测试板。", "kind": "panel", "stations": ["P01"]},
   "scene_id": "corridor_lab",
   "name": "科研楼 1F 标准走廊",
   "description": "40 × 15 m 科研楼局部。3.50 m 净宽主廊、双电梯门厅、薄隔墙实验室、犬用设备窄道和东端 L 型盲区。",
