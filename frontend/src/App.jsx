@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, createTelemetrySocket, setReplayReadonly } from './api/client';
 import { DeviceDialog } from './experiments/Devices';
-import Center from './experiments/Center';
+import { SeriesDialogs, SeriesMenu, SeriesPanel, SeriesTimeline, useSeriesExperiment } from './experiments/SeriesExperiments';
+import { experimentFrame } from './experiments/sceneLayer';
 import TopBar from './components/TopBar';
 import ControlPanel from './components/ControlPanel';
 import LogDrawer from './components/LogDrawer';
@@ -39,12 +40,6 @@ function getDiscreteKey(msg, obstacleKey) {
 }
 
 export default function App() {
-  const [inCenter, setInCenter] = useState(location.hash === '#experiments');
-  useEffect(() => {
-    const sync = () => setInCenter(location.hash === '#experiments');
-    window.addEventListener('hashchange', sync);
-    return () => window.removeEventListener('hashchange', sync);
-  }, []);
   const [scenes, setScenes] = useState([]);
   const [sceneData, setSceneData] = useState(null);
   const [telemetry, setTelemetry] = useState(null);
@@ -658,22 +653,57 @@ export default function App() {
     gradeFair: linkState?.grade_snr_fair_db,
   }), [autoMast, linkState]);
 
-  if (inCenter) return <Center exit={() => { location.hash = ''; }} />;
+  const [seriesSpeed, setSeriesSpeed] = useState(1);
+  const lab = useSeriesExperiment(seriesSpeed);
+  const labActive = Boolean(lab.task);
+  const displayScene = lab.scene ?? sceneData;
+  const labFrame = useMemo(() => experimentFrame(lab.data, lab.index, lab.playing, telemetry),
+    [lab.data, lab.index, lab.playing, telemetry]);
+  const initialLabTerminal = useMemo(() => {
+    if (!lab.data) return null;
+    const terminals = experimentFrame(lab.data, 0).terminals;
+    return Object.keys(terminals)[0] ?? null;
+  }, [lab.data]);
+  useEffect(() => {
+    if (initialLabTerminal) setSelectedTerminal(initialLabTerminal);
+  }, [initialLabTerminal, lab.data]);
+  useEffect(() => {
+    if (lab.scene) {
+      setActiveFloor(lab.scene.floors?.length > 1 && viewMode !== '2D' ? 'ALL' : 0);
+    }
+  }, [lab.scene, viewMode]);
+
+  function exitSeries() {
+    lab.exit();
+    setActiveFloor(sceneData?.floors?.length > 1 && viewMode !== '2D' ? 'ALL' : 0);
+  }
+
+  function handleDisplayedSceneSwitch(sceneId) {
+    if (labActive) exitSeries();
+    if (sceneId !== sceneData?.scene_id) handleSceneSwitch(sceneId);
+  }
+
+  const displayTerminal = labFrame && !labFrame.terminals[selectedTerminal]
+    ? Object.keys(labFrame.terminals)[0] ?? selectedTerminal
+    : selectedTerminal;
   return (
     <div className="app-shell">
-      <DeviceDialog />
+      <DeviceDialog onOpen={labActive ? lab.pause : undefined} onSave={labActive ? lab.refreshParameters : undefined} />
+      {labActive && <SeriesDialogs lab={lab} />}
       <TopBar
         scenes={scenes}
-        currentSceneId={sceneData?.scene_id}
+        currentSceneId={displayScene?.scene_id}
+        seriesMenu={<SeriesMenu task={lab.task} onSelect={lab.choose} onExit={exitSeries} disabled={Boolean(replay)} />}
+        seriesActive={labActive}
         viewMode={viewMode}
-        speedMultiplier={speedMultiplier}
-        simClock={replay ? { ...simClock, sim_time_s: replay.t, replay: true } : simClock}
+        speedMultiplier={labActive ? seriesSpeed : speedMultiplier}
+        simClock={labActive ? { sim_time_s: lab.f?.time ?? 0 } : replay ? { ...simClock, sim_time_s: replay.t, replay: true } : simClock}
         onBatteryProfileChange={handleBatteryProfileChange}
         wsConnected={wsConnected}
-        onSceneSwitch={handleSceneSwitch}
+        onSceneSwitch={handleDisplayedSceneSwitch}
         onViewModeChange={handleViewModeChange}
-        onSpeedChange={handleSpeedChange}
-        onReset={handleReset}
+        onSpeedChange={labActive ? setSeriesSpeed : handleSpeedChange}
+        onReset={labActive ? () => lab.jump(0) : handleReset}
       />
 
       <div className="main-workspace">
@@ -686,25 +716,29 @@ export default function App() {
         )}
 
         <SceneViewport
-          sceneData={sceneData}
+          sceneData={displayScene}
+          seriesActive={labActive}
+          labData={lab.data}
+          labFrame={labFrame}
+          labPlaying={lab.playing}
           liveTelemetryRef={liveTelemetryRef}
           subscribeTelemetry={subscribeTelemetry}
-          obstacles={obstacles}
+          obstacles={labActive ? [] : obstacles}
           viewMode={viewMode}
           onViewModeChange={handleViewModeChange}
           activeFloor={activeFloor}
-          selectedTerminal={selectedTerminal}
+          selectedTerminal={displayTerminal}
           onSelectTerminal={setSelectedTerminal}
-          draftWaypoints={draftWaypoints}
-          pickMode={pickMode}
+          draftWaypoints={labActive ? [] : draftWaypoints}
+          pickMode={!labActive && pickMode}
           onExitPickMode={handleExitPickMode}
           focusRequest={focusRequest}
           onMapClick={handleMapClick}
           onFloorChange={setActiveFloor}
           heatmapData={heatmapData}
-          heatmapVisible={heatmapVisible}
-          candidatePoints={autoMast?.position_selection?.top_candidates || null}
-          selectedCandidate={autoMast?.position_selection?.selected || null}
+          heatmapVisible={!labActive && heatmapVisible}
+          candidatePoints={labActive ? null : autoMast?.position_selection?.top_candidates || null}
+          selectedCandidate={labActive ? null : autoMast?.position_selection?.selected || null}
         />
         {replay && (
           <ReplayBar
@@ -734,7 +768,7 @@ export default function App() {
             onExit={exitReplay}
           />
         )}
-        <SnrChart
+        {labActive ? <SeriesTimeline lab={lab} /> : <SnrChart
           key={replay ? `replay-${replay.data.run_id}` : 'live'}
           subscribeTelemetry={subscribeTelemetry}
           thresholds={chartThresholds}
@@ -744,13 +778,15 @@ export default function App() {
           sceneId={sceneData?.scene_id}
           replayData={replay?.data || null}
           replayT={replay?.t ?? null}
-        />
+        />}
         </div>
 
         <ControlPanel
-          sceneData={sceneData}
+          sceneData={displayScene}
+          seriesPanel={labActive ? <SeriesPanel lab={lab} /> : null}
+          onExitSeries={exitSeries}
           replayActive={Boolean(replay)}
-          telemetry={replaySnap ? replaySnap.terminals : telemetry}
+          telemetry={labActive ? labFrame?.terminals : replaySnap ? replaySnap.terminals : telemetry}
           coopState={coopState}
           alignment={replaySnap ? replaySnap.linkState : linkState}
           alignmentMode={alignmentMode}
@@ -792,9 +828,9 @@ export default function App() {
             setAutoMast(state.auto_mast ?? null);
             if (state.scene_id !== sceneData?.scene_id) await loadSceneJson(state.scene_id);
           }}
-          onOpenHistory={() => setHistoryOpen(true)}
+          onOpenHistory={labActive ? lab.records : () => setHistoryOpen(true)}
           obstacles={obstacles}
-          selectedTerminal={selectedTerminal}
+          selectedTerminal={displayTerminal}
           draftWaypoints={draftWaypoints}
           pickMode={pickMode}
           onTogglePickMode={() => setPickMode((v) => !v)}
@@ -820,7 +856,7 @@ export default function App() {
         />
       </div>
 
-      <LogDrawer logs={logs} onClear={handleClearLogs} />
+      {!labActive && <LogDrawer logs={logs} onClear={handleClearLogs} />}
       {historyOpen && <RunHistory scenes={scenes} onClose={() => setHistoryOpen(false)} onReplay={startReplay} />}
     </div>
   );

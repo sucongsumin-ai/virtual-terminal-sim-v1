@@ -6,10 +6,11 @@ import { buildObstacleMesh, buildSceneGroup, disposeGroup } from './sceneBuilder
 import { createSceneTextures, disposeSceneTextures } from './sceneMaterials';
 import { applySceneLighting, createSceneLighting, fitSceneShadow } from './sceneLighting';
 import { openDevice } from '../experiments/Devices';
+import { createExperimentLayer } from '../experiments/sceneLayer';
 import { terminalModel } from './robotModels';
 import { downloadUgvGlb } from './exportUgvGlb';
 import { collectObserveOccluders, createObserveCameraController } from './observeCamera';
-import { TERMINALS } from '../terminals';
+import { STATE_LABELS, TERMINALS } from '../terminals';
 
 const MAX_TRAIL_POINTS = 450;
 const MAX_PLAN_POINTS = 256;
@@ -460,6 +461,10 @@ function createLayerRegistry(scene) {
 
 const SceneViewport = React.memo(function SceneViewport({
   sceneData,
+  seriesActive = false,
+  labData = null,
+  labFrame = null,
+  labPlaying = false,
   liveTelemetryRef,
   subscribeTelemetry,
   obstacles,
@@ -479,6 +484,7 @@ const SceneViewport = React.memo(function SceneViewport({
   candidatePoints = null,
   selectedCandidate = null,
 }) {
+  const shownTerminals = seriesActive ? Object.keys(labFrame?.terminals || {}) : Object.keys(TERMINALS);
   const is2D = viewMode === '2D';
   const observing = viewMode === 'OBSERVE';
   const commView = viewMode === 'COMM';
@@ -568,9 +574,15 @@ const SceneViewport = React.memo(function SceneViewport({
   // OBSERVE 模式下跟随终端的状态（名字/状态/电量），由右上角 DOM 芯片显示；
   // 遥测经 ref 以 20 Hz 到达，这里 500 ms 采样一次即可，避免高频重渲染。
   const [observeTag, setObserveTag] = useState(null);
+  const seriesObserved = seriesActive ? labFrame?.terminals[selectedTerminal] : null;
+  const observed = seriesActive ? seriesObserved && {
+    id: seriesObserved.terminal_id,
+    state: STATE_LABELS[seriesObserved.task_state],
+    battery: seriesObserved.battery_pct == null ? null : Math.round(seriesObserved.battery_pct),
+  } : observeTag;
 
   useEffect(() => {
-    if (!observing) {
+    if (!observing || seriesActive) {
       setObserveTag(null);
       return undefined;
     }
@@ -591,7 +603,7 @@ const SceneViewport = React.memo(function SceneViewport({
     read();
     const timer = setInterval(read, 500);
     return () => clearInterval(timer);
-  }, [observing, selectedTerminal]);
+  }, [observing, selectedTerminal, seriesActive]);
 
   const containerRef = useRef(null);
   const liveTelRef = useRef(liveTelemetryRef);
@@ -612,6 +624,9 @@ const SceneViewport = React.memo(function SceneViewport({
   });
   stateRef.current = {
     sceneData,
+    seriesActive,
+    labFrame,
+    labPlaying,
     viewMode,
     activeFloor,
     selectedTerminal,
@@ -674,7 +689,7 @@ const SceneViewport = React.memo(function SceneViewport({
   // 通信观察取景：双车中点为中心，距离随双车间距缩放，
   // 保证双车、天线、两者之间的障碍物与射线同框。
   const getCommCamera = () => {
-    const sd = stateRef.current.sceneData;
+    const { sceneData: sd, labFrame: experiment } = stateRef.current;
     const vs1 = threeRef.current?.visualStates?.ugv_01;
     const vs2 = threeRef.current?.visualStates?.ugv_02;
     let cx = sd ? sd.width / 2 : 20;
@@ -682,8 +697,12 @@ const SceneViewport = React.memo(function SceneViewport({
     let span = 6;
     const sp1 = sd?.spawns?.ugv_01;
     const sp2 = sd?.spawns?.ugv_02;
-    const p1 = vs1 ? vs1.pose : sp1;
-    const p2 = vs2 ? vs2.pose : sp2;
+    const point = key => {
+      const p = experiment?.frame[key];
+      return p && { x: p[0], y: p[1] };
+    };
+    const p1 = point('a') ?? (vs1 ? vs1.pose : sp1);
+    const p2 = point('b') ?? (vs2 ? vs2.pose : sp2);
     if (p1 && p2) {
       cx = (p1.x + p2.x) / 2;
       cy = (p1.y + p2.y) / 2;
@@ -723,7 +742,8 @@ const SceneViewport = React.memo(function SceneViewport({
 
   const handleFocusRobot = (tid) => {
     const t = threeRef.current;
-    const data = liveTelRef.current?.current?.terminals?.[tid];
+    const { seriesActive: isLocalRun, labFrame: localFrame } = stateRef.current;
+    const data = (isLocalRun ? localFrame : liveTelRef.current?.current)?.terminals?.[tid];
     if (!t || !data) return;
     if (stateRef.current.viewMode !== 'OBSERVE') {
       setFocusedId(tid);
@@ -785,7 +805,8 @@ const SceneViewport = React.memo(function SceneViewport({
     const obstacleGroup = new THREE.Group();
     const pathGroup = new THREE.Group();
     const draftGroup = new THREE.Group();
-    scene.add(sceneHolder, obstacleGroup, pathGroup, draftGroup);
+    const experimentGroup = new THREE.Group();
+    scene.add(sceneHolder, obstacleGroup, pathGroup, draftGroup, experimentGroup);
 
     // Update the dog first so the existing car-dog demo can aim at its current visual pose.
     const robotDefs = ['dog_01', 'ugv_01', 'ugv_02'].map((id) => {
@@ -932,7 +953,10 @@ const SceneViewport = React.memo(function SceneViewport({
 
       if (!picking) {
         const visible = robotDefs.filter(({model}) => model.root.visible);
-        const hits = raycaster.intersectObjects(visible.map(({model}) => model.root), true);
+        const activeLab = stateRef.current.labFrame;
+        const roots = visible.map(({ model }) => model.root);
+        if (activeLab) roots.push(experimentGroup);
+        const hits = raycaster.intersectObjects(roots, true);
         for (const hit of hits) {
           let obj = hit.object;
           if (!obj.isMesh) continue;
@@ -942,7 +966,15 @@ const SceneViewport = React.memo(function SceneViewport({
             obj = obj.parent;
           }
           const item = visible.find(({model}) => obj === model.root);
-          if (item) { openDevice(device || item.id); return; }
+          if (item) {
+            if (device?.startsWith('ant_')) {
+              const endpoint = activeLab?.endpoints.find(end => end.id === item.id);
+              if (endpoint) device = 'ant_' + endpoint.role;
+            }
+            openDevice(device || item.id);
+            return;
+          }
+          if (activeLab && obj === experimentGroup && device) { openDevice(device); return; }
         }
         return;
       }
@@ -1032,6 +1064,7 @@ const SceneViewport = React.memo(function SceneViewport({
       obstacleGroup,
       pathGroup,
       draftGroup,
+      experimentGroup,
       floorGroups: {},
       pathBuffers,
       layerRegistry,
@@ -1135,8 +1168,12 @@ const SceneViewport = React.memo(function SceneViewport({
         cutaway: cutFlag,
         observeAutoCutaway: obsCutFlag,
         enhanced: isEnhanced,
+        seriesActive: inSeries,
+        labFrame: presentExperiment,
+        labPlaying: experimentPlaying,
       } = stateRef.current;
-      const liveSnap = liveTelRef.current?.current;
+      const liveSnap = inSeries ? presentExperiment : liveTelRef.current?.current;
+      t.pathGroup.visible = !inSeries;
       const rawTel = liveSnap?.terminals;
       const cs = liveSnap?.coopState;
       const pair = liveSnap?.linkState ?? liveSnap?.alignment;
@@ -1159,7 +1196,7 @@ const SceneViewport = React.memo(function SceneViewport({
           visualStates[id] = vs;
         }
         const buf = poseBuffers[id];
-        if (!sampleBufferedPose(buf, renderT, vs)) {
+        if (inSeries || !sampleBufferedPose(buf, renderT, vs)) {
           vs.scene_id = data.scene_id;
           Object.assign(vs.pose, data.pose);
           vs.lift_height = data.extra?.lift_height ?? 0.8;
@@ -1184,7 +1221,7 @@ const SceneViewport = React.memo(function SceneViewport({
           tmpDogTarget.set(dv.pose.x, (dv.pose.z || 0) + 0.52, dv.pose.y);
           model.applyTelemetry(blended, dt, tmpDogTarget, now);
         } else {
-          model.applyTelemetry(blended, dt, null, now);
+          model.applyTelemetry(blended, inSeries && !experimentPlaying && !isUgv ? 0 : dt, null, now);
         }
 
         // Update fixed-capacity trail, planned path & pulsing target marker
@@ -1358,14 +1395,20 @@ const SceneViewport = React.memo(function SceneViewport({
         }
       }
 
+      t.experimentLayer?.update(presentExperiment, models, mode === 'OBSERVE');
       const activeId = TERMINALS[selId] ? selId : 'ugv_01';
+      const stand = presentExperiment?.endpoints.find(end => end.key === 'b');
+      const standPose = stand && !Object.keys(rawTel || {}).length
+        ? { pose: { x: stand.point[0], y: stand.point[1], z: stand.point[2], yaw: THREE.MathUtils.radToDeg(stand.heading) },
+            lift_height: stand.point[3] }
+        : null;
       if (mode === 'OBSERVE') {
         observeCtrl.update({
           camera: perspCam,
           dt,
           sceneId: sd?.scene_id || '',
-          terminalId: activeId,
-          visualState: visualStates[activeId],
+          terminalId: standPose ? 'rx' : activeId,
+          visualState: standPose || (!inSeries || rawTel?.[activeId] ? visualStates[activeId] : null),
           rawData: rawTel?.[activeId],
           occluders: t.observeOccluders,
           roofVolumes: t.staticScene?.roofVolumes,
@@ -1373,7 +1416,24 @@ const SceneViewport = React.memo(function SceneViewport({
           onAutoCutawayChange: setObserveAutoCutaway,
         });
       } else {
-        if (mode === 'COMM' && !t.flyAnim && !t.userInteracting
+        if (mode === 'COMM' && !t.flyAnim && !t.userInteracting && !stateRef.current.focusedId && presentExperiment) {
+          const { frame } = presentExperiment;
+          const [ax, ay, az, ah] = frame.a;
+          const [bx, by, bz, bh] = frame.b;
+          const mid = new THREE.Vector3((ax + bx) / 2, (az + bz + ah + bh) / 2, (ay + by) / 2);
+          const delta = mid.sub(controls.target).multiplyScalar(1 - Math.exp(-dt * 3));
+          controls.target.add(delta);
+          perspCam.position.add(delta);
+          const span = Math.hypot(ax - bx, ay - by);
+          const desired = THREE.MathUtils.clamp(span * Math.max(1.6, 1.6 / perspCam.aspect) + 6, 8, controls.maxDistance);
+          const offset = perspCam.position.clone().sub(controls.target);
+          const current = offset.length();
+          if (current > 1e-4 && (desired > current * 1.10 || current > desired * 1.45)) {
+            const next = current + (desired - current) * (1 - Math.exp(-dt * 2.2));
+            perspCam.position.copy(controls.target).addScaledVector(offset.divideScalar(current), next);
+          }
+        }
+        if (!inSeries && mode === 'COMM' && !t.flyAnim && !t.userInteracting
             && visualStates.ugv_01 && visualStates.ugv_02) {
           // 通信观察：平滑跟随双车中点，相机保持用户当前相对机位。
           const mid = new THREE.Vector3(
@@ -1641,7 +1701,7 @@ const SceneViewport = React.memo(function SceneViewport({
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('wheel', handleWheel);
       controls.dispose();
-      for (const group of [sceneHolder, obstacleGroup, pathGroup, draftGroup]) {
+      for (const group of [sceneHolder, obstacleGroup, pathGroup, draftGroup, experimentGroup]) {
         disposeGroup(group);
       }
       disposeSceneTextures(textures);
@@ -1702,6 +1762,21 @@ const SceneViewport = React.memo(function SceneViewport({
     t.renderer.shadowMap.needsUpdate = true;
   }, [sceneData, viewMode, cutaway, observing, observeAutoCutaway]);
 
+  useEffect(() => {
+    const t = threeRef.current;
+    if (!t) return undefined;
+    t.sceneHolder.traverse(obj => {
+      if (obj.userData.surveyStation) obj.visible = !seriesActive;
+    });
+    if (!labData) return undefined;
+    const layer = createExperimentLayer(t.experimentGroup, labData);
+    t.experimentLayer = layer;
+    return () => {
+      t.experimentLayer = null;
+      layer.dispose();
+    };
+  }, [sceneData, labData, seriesActive]);
+
   // Camera framing & smooth scene transition
   useEffect(() => {
     const t = threeRef.current;
@@ -1711,14 +1786,16 @@ const SceneViewport = React.memo(function SceneViewport({
     t.pathGroup.visible = t.draftGroup.visible = true;
 
     t.controls.maxDistance = Math.max(95, sceneData.width * 3);
-    const sceneChanged = t.mapSceneId !== sceneData.scene_id;
+    const mapKey = seriesActive ? 'experiment:' + sceneData.scene_id : sceneData.scene_id;
+    const sceneChanged = t.mapSceneId !== mapKey;
     const prevMode = t.mapMode;
     const modeChanged = prevMode !== viewMode;
     if (!sceneChanged && !modeChanged) return;
 
     const firstLoad = t.mapSceneId === null;
     t.mapMode = viewMode;
-    t.mapSceneId = sceneData.scene_id;
+    t.mapSceneId = mapKey;
+    if (sceneChanged) setFocusedId(null);
 
     if (!observing) {
       t.observeCtrl.reset();
@@ -1779,7 +1856,7 @@ const SceneViewport = React.memo(function SceneViewport({
         flyTo(pos, target);
       }
     }
-  }, [sceneData, viewMode, observing]);
+  }, [sceneData, viewMode, observing, seriesActive]);
 
   // Floor visibility filtering (2D & 3D multi-floor control)
   useEffect(() => {
@@ -1872,9 +1949,9 @@ const SceneViewport = React.memo(function SceneViewport({
         <div className="hud-card hud-compact">
           <strong>{sceneData?.name || '加载中...'}</strong>
           <span className="hud-mode-hint">
-            {observing ? `跟随 ${selectedTerminal}` : commView ? '通信观察' : viewMode === '2D' ? '2D 地图' : '3D 全景'}
+            {observing ? (shownTerminals.length ? `跟随 ${selectedTerminal}` : '观察接收端') : commView ? '通信观察' : viewMode === '2D' ? '2D 地图' : '3D 全景'}
           </span>
-          {observing && Object.keys(TERMINALS).map((id) => (
+          {observing && shownTerminals.map((id) => (
             <button key={id} aria-pressed={selectedTerminal === id}
               className={selectedTerminal === id ? 'active' : ''}
               onClick={() => onSelectTerminal?.(id)}>{id}</button>
@@ -1888,11 +1965,11 @@ const SceneViewport = React.memo(function SceneViewport({
             {(viewMode === '3D' || commView) && (
               <div className="hud-menu-row">
                 <span>聚焦</span>
-                {Object.keys(TERMINALS).map((id) => (
+                {shownTerminals.map((id) => (
                   <button key={id} onClick={() => { handleFocusRobot(id); setMenuOpen(false); }}>{id}</button>
                 ))}
                 <button onClick={() => { onViewModeChange?.('OBSERVE'); setMenuOpen(false); }}>
-                  观察 {selectedTerminal}
+                  {shownTerminals.length ? `观察 ${selectedTerminal}` : '观察接收端'}
                 </button>
               </div>
             )}
@@ -1946,18 +2023,19 @@ const SceneViewport = React.memo(function SceneViewport({
       </div>
 
       {/* OBSERVE 模式：跟随终端的状态固定在画面右上角，不再用 3D 浮标压在视线中央 */}
-      {observing && observeTag && (
+      {observing && observed && (
         <div className="hud-observe-tag" role="status">
-          <strong>{observeTag.id}</strong>
-          <span style={{ color: '#93c5fd' }}>{observeTag.state}</span>
+          <strong>{observed.id}</strong>
+          <span style={{ color: '#93c5fd' }}>{observed.state}</span>
           <span
             style={{
               // P2-5：电量数字绿统一成 #16a34a（不用亮绿 #4ade80）。
-              color: observeTag.battery < 25 ? '#f87171' : '#16a34a',
+              color: observed.battery == null ? '#94a3b8' : observed.battery < 25 ? '#f87171' : '#16a34a',
               fontWeight: 700,
             }}
+            title={seriesActive ? '电量来自主仿真终端遥测' : undefined}
           >
-            {observeTag.battery}%
+            {observed.battery == null ? '—' : `${observed.battery}%`}
           </span>
         </div>
       )}

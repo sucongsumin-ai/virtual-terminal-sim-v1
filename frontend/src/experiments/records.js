@@ -1,13 +1,6 @@
 import { fields } from './model.js'
-const lastMetrics = {
-  'S01-03': [2],
-  'S03-03': [2],
-  'S03-04': [3],
-  'S04-02': [1],
-  'S05-01': [0, 1, 2, 3],
-  'S05-02': [2, 3],
-  'S05-03': [0, 1, 2],
-}
+import contract from '../../../backend/engine/lab_contract.json' with { type: 'json' }
+const lastMetrics = contract.last_metrics
 export function summarize(data) {
   const { frames, stages, id } = data
   return stages.map((s, j) => {

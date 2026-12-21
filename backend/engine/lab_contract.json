@@ -1,0 +1,40 @@
+{
+  "settings": {
+    "frequency_ghz":"freq", "tx_power_dbm":"power", "antenna_gain_dbi":"gain", "bandwidth_mhz":"bw", "antenna_height_m":"height",
+    "state_count":"states", "fixed_state_id":"base", "switch_ms":"switchMs", "settle_ms":"settle", "switch_deadline_ms":"deadline",
+    "interference_dbm":"interference", "heights_m":"heights", "distances_m":"distances", "carrier":"carrier", "angle_deg":"angle",
+    "glass_loss_db":"glass", "concrete_loss_db":"concrete", "rack_loss_db":"rack", "speed_mps":"speed", "target_gap_m":"gap",
+    "gap_variation_m":"drift", "alignment_mode":"tracking", "snr_threshold_db":"threshold", "tilt_deg":"tilt", "relay_y_m":"relay",
+    "relay_processing_ms":"delay", "recovery_hold_s":"hold", "recovery_limit_s":"timeout", "lift_height_m":"lift",
+    "grid_spacing_m":"spacing", "weak_signal_penalty":"penalty"
+  },
+  "choices": {
+    "carrier":{"stand":"支架","ugv":"机器车","quadruped":"机器狗"},
+    "alignment_mode":{"compare":"对比","fixed":"固定","auto":"自动"}
+  },
+  "metrics": {
+    "S01-01":["rx_power_dbm","snr_db","packet_error_pct"],
+    "S01-02":["selection_gain_db","goodput_mbit_s","packet_error_pct"],
+    "S01-03":["switch_time_ms","settle_time_ms","switch_success_pct"],
+    "S01-04":["channel_response","correlation_abs"],
+    "S01-05":["sinr_db","packet_error_pct","goodput_mbit_s"],
+    "S02-01":["rx_power_dbm","snr_db","rms_delay_spread_ns"],
+    "S02-02":["path_loss_db","rx_power_dbm","snr_db"],
+    "S02-03":["azimuth_deg","rx_power_dbm","alignment_loss_db"],
+    "S02-04":["obstruction_loss_db","snr_db","rms_delay_spread_ns"],
+    "S03-01":["gap_error_m","alignment_error_deg","snr_db","propagation_delay_ns","doppler_shift_hz"],
+    "S03-02":["radial_speed_mps","doppler_shift_hz","doppler_spread_hz"],
+    "S03-03":["snr_db","selection_gain_db","switch_count","packet_error_pct"],
+    "S03-04":["path_loss_db","snr_db","rms_delay_spread_ns","below_threshold_s"],
+    "S04-01":["posture_angle_deg","rx_power_dbm","snr_db","packet_error_pct"],
+    "S04-02":["alignment_error_deg","snr_std_db","packet_error_pct"],
+    "S04-03":["application_latency_ms","delivery_pct","goodput_mbit_s"],
+    "S04-04":["rx_power_dbm","path_loss_db","snr_db","packet_error_pct"],
+    "S05-01":["recovery_time_s","recovery_success_pct","snr_improvement_db","recovery_travel_m"],
+    "S05-02":["rx_power_dbm","snr_db","coverage_pct","map_mae_db"],
+    "S05-03":["route_length_m","elapsed_s","below_threshold_s","packet_error_pct"]
+  },
+  "last_metrics": {
+    "S01-03":[2], "S03-03":[2], "S03-04":[3], "S04-02":[1], "S05-01":[0,1,2,3], "S05-02":[2,3], "S05-03":[0,1,2]
+  }
+}

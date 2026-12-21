@@ -1,77 +1,102 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api/client'
 import tasks from './tasks.json'
-import { fields, setup, validate, sceneFor } from './model'
+import { fields, setup, validate, sceneFor, experimentRequest } from './model'
 import { download, historyList, saveRun, getRun, deleteRun, summarize } from './records'
-import { DeviceDialog, openDevice, LiveMetrics } from './Devices'
-import Stage from './Stage'
-import './center.css'
+import { LiveMetrics } from './Devices'
+import './series.css'
 
 const series = [...new Set(tasks.map((t) => t.series))]
-const tags = [...new Set(tasks.map((t) => t.tag))]
 const find = (id) => tasks.find((t) => t.id === id)
 const fmt = (n) => (n == null ? '—' : Number(n.toFixed(3)).toString())
 const summaryMetric = [1, 0, 2, 1, 0, 1, 1, 2, 0, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 2]
 const label = (task, i) => task.metrics[i][0].replace(/^信道响应$/, '信道响应（均方根幅度）')
 
-function Tree({ task, choose }) {
-  const [tag, setTag] = useState('')
-  const [open, setOpen] = useState([task.series])
+export function SeriesMenu({ task, onSelect, onExit, disabled }) {
+  const root = useRef(null)
+  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(null)
   useEffect(() => {
-    setOpen((a) => [...new Set([...a, task.series])])
-    setTag((t) => (t && t !== task.tag ? '' : t))
-  }, [task])
+    if (!open) return
+    const closeOutside = (event) => {
+      if (!root.current?.contains(event.target)) setOpen(false)
+    }
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        root.current?.querySelector('button')?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
   return (
-    <aside className="ec-tree">
-      <h3>
-        任务目录 <small>5 系列 · 20 项</small>
-      </h3>
-      <select
-        aria-label="参与设备"
-        value={tag}
-        onChange={(e) => {
-          setTag(e.target.value)
-          setOpen(series)
+    <div className="series-menu" ref={root}>
+      <button
+        type="button"
+        disabled={disabled}
+        aria-expanded={open}
+        aria-controls="series-task-list"
+        title={task?.name || '选择系列任务'}
+        onClick={() => {
+          if (!open) setExpanded(task?.series ?? null)
+          setOpen(!open)
         }}
       >
-        <option value="">全部设备组合</option>
-        {tags.map((t) => (
-          <option key={t}>{t}</option>
-        ))}
-      </select>
-      {series.map((s, j) => {
-        const group = tasks.filter((t) => t.series === s && (!tag || tag === t.tag))
-        const expanded = open.includes(s)
-        return (
-          group.length > 0 && (
-            <section key={s}>
+        {task?.id || '系列任务'} {open ? '▴' : '▾'}
+      </button>
+      {open && !disabled && (
+        <div id="series-task-list" className="series-menu-popover">
+          {series.map((name) => (
+            <section key={name}>
               <button
-                className="ec-group"
-                aria-expanded={expanded}
-                onClick={() => setOpen(expanded ? open.filter((x) => x !== s) : [...open, s])}
+                type="button"
+                aria-expanded={expanded === name}
+                onClick={() => setExpanded(expanded === name ? null : name)}
               >
-                {expanded ? '▾' : '▸'} S0{j + 1} {s}
+                {expanded === name ? '▾' : '▸'} {name}
               </button>
-              {expanded &&
-                group.map((t) => (
-                  <button
-                    className={'ec-item ' + (t === task ? 'chosen' : '')}
-                    key={t.id}
-                    onClick={() => choose(t)}
-                  >
-                    <small>
-                      {t.id}　<em>{t.tag}</em>
-                    </small>
-                    {t.name}
-                  </button>
-                ))}
+              {expanded === name &&
+                tasks
+                  .filter((t) => t.series === name)
+                  .map((t) => (
+                    <button
+                      type="button"
+                      className="series-task-item"
+                      aria-current={task?.id === t.id || undefined}
+                      key={t.id}
+                      onClick={() => {
+                        setOpen(false)
+                        onSelect(t)
+                      }}
+                    >
+                      {t.id} {t.name}
+                    </button>
+                  ))}
             </section>
-          )
-        )
-      })}
-    </aside>
+          ))}
+          {task && (
+            <button
+              type="button"
+              className="series-menu-exit"
+              onClick={() => {
+                setOpen(false)
+                onExit()
+              }}
+            >
+              返回实时仿真
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
+
 function Form({ task, config, selected, start }) {
   const [c, set] = useState(config),
     [cols, pick] = useState(selected)
@@ -326,28 +351,24 @@ async function make(
   selected = task.metrics.map((_, i) => i),
   source = '仿真演示',
 ) {
-  return { ...(await api.labRun(task.id, config)), selected, source }
+  return { ...(await api.runExperiment(experimentRequest(task.id, config))), selected, source }
 }
-export default function Center({ exit }) {
-  const [task, setTask] = useState(tasks[0]),
+export function useSeriesExperiment(speed) {
+  const [task, setTask] = useState(null),
     [scene, setScene] = useState(null),
     [data, setData] = useState(null)
-  const [left, L] = useState(true),
-    [right, R] = useState(true),
-    [custom, edit] = useState(false)
+  const [custom, edit] = useState(false)
+  const [loading, setLoading] = useState(false)
   const [col, metric] = useState(0),
     [index, seek] = useState(0),
     [playing, play] = useState(false),
-    [speed, rate] = useState(1),
     [restart, resetClock] = useState(0)
   const [results, show] = useState(false),
     [history, list] = useState(null),
     [message, msg] = useState(''),
     [replay, setReplay] = useState(false)
-  const root = useRef(),
-    request = useRef(0),
-    saved = useRef(false),
-    input = useRef()
+  const request = useRef(0)
+  const saved = useRef(false)
   const begin = (d, auto = false, readonly = false) => {
     saved.current = readonly
     setReplay(readonly)
@@ -363,8 +384,13 @@ export default function Center({ exit }) {
   async function choose(t, record, rerun = false) {
     const token = ++request.current
     setTask(t)
-    setScene(null)
-    setData(null)
+    setLoading(true)
+    if (data?.id !== t.id) {
+      setScene(null)
+      setData(null)
+      seek(0)
+      edit(false)
+    }
     play(false)
     list(null)
     msg('')
@@ -383,27 +409,31 @@ export default function Center({ exit }) {
       const layout = await api.getScene(result.scene)
       if (token !== request.current) return
       setScene(layout)
-      begin(result, !!record && !record.preview, !!historyRecord)
+      begin(result, !record?.preview, !!historyRecord)
     } catch (e) {
       if (token === request.current) {
         msg('加载失败，点击任务重试。' + e.message)
-        if (data && data.id === t.id && scene) {
-          setData(data)
-          setScene(scene)
-        }
       }
+    } finally {
+      if (token === request.current) setLoading(false)
     }
   }
-  useEffect(() => {
-    choose(tasks[0])
-    return () => {
-      request.current++
-    }
-  }, [])
+  function exit() {
+    request.current++
+    setTask(null)
+    setData(null)
+    setScene(null)
+    setLoading(false)
+    play(false)
+    edit(false)
+    list(null)
+    show(false)
+    msg('')
+  }
   const end = data ? data.frames.length - 1 : 0
   const duration = data ? Math.min(180, Math.max(60, data.frames.at(-1).time)) : 60
   useEffect(() => {
-    if (!playing || !data) return
+    if (!playing || !data || loading) return
     const t = performance.now(),
       start = index
     const timer = setInterval(() => {
@@ -423,7 +453,7 @@ export default function Center({ exit }) {
       }
     }, 50)
     return () => clearInterval(timer)
-  }, [playing, data, speed, restart])
+  }, [playing, data, speed, restart, loading])
   const jump = (i) => {
     play(false)
     seek(i)
@@ -431,6 +461,7 @@ export default function Center({ exit }) {
   const f = data?.frames[index],
     s = data?.stages[f?.stage]
   function launch(config, selected) {
+    if (!task) return
     const defaults = !config
     const target = defaults ? setup(task.id).scene : sceneFor(task.id, config)
     choose(task, { scene: target, config, selected, defaults }, true)
@@ -468,15 +499,7 @@ export default function Center({ exit }) {
           sample.some((v) => v !== null && !Number.isFinite(v))
         )
           throw Error('第 ' + (i + 1) + ' 个样本格式错误')
-        return {
-          stage: frame.stage,
-          a: frame.a,
-          b: frame.b,
-          r: frame.r,
-          time: frame.time,
-          values: sample,
-          mark: frame.mark,
-        }
+        return { ...frame, values: sample }
       })
       if (!frames.some((f) => f.values.some(Number.isFinite))) throw Error('未填写任何指标')
       begin({ ...data, frames, source: '实测回放（用户导入，位置与时间按仿真模板）' }, true)
@@ -484,263 +507,247 @@ export default function Center({ exit }) {
       msg('导入失败。' + e.message)
     }
   }
+
+  function togglePlayback() {
+    if (loading || !data) return
+    if (index === end) {
+      seek(0)
+      resetClock((n) => n + 1)
+      play(true)
+    } else {
+      play(!playing)
+    }
+  }
+  function showCustom() {
+    play(false)
+    edit((v) => !v)
+  }
+  function refreshParameters() {
+    if (data && !loading && !replay && !data.source.includes('实测')) {
+      choose(task, { ...data, preview: true, defaults: data.source === '仿真演示' }, true)
+    }
+  }
+  return {
+    task,
+    scene,
+    data,
+    loading,
+    custom,
+    col,
+    metric,
+    index,
+    end,
+    f,
+    s,
+    replay,
+    playing,
+    pause: () => play(false),
+    togglePlayback,
+    jump,
+    choose,
+    exit,
+    launch,
+    showCustom,
+    refreshParameters,
+    records,
+    history,
+    list,
+    results,
+    show,
+    message,
+    msg,
+    importMeasurements,
+  }
+}
+
+export function SeriesTimeline({ lab }) {
+  const { task, data, col, index, end, f, s, playing, loading, jump, togglePlayback, show } = lab
+  if (!data) return null
   return (
-    <div className="ec" ref={root}>
-      <DeviceDialog
-        onOpen={() => play(false)}
-        onSave={() => {
-          if (data && !replay && !data.source.includes('实测'))
-            choose(task, { ...data, preview: true, defaults: data.source === '仿真演示' }, true)
-        }}
-      />
+    <section className="ec series-timeline" aria-label="实验播放进度">
       <header>
-        <button onClick={exit}>← 自由仿真</button>
-        <strong>通信实验中心</strong>
-        <button className={left ? 'active' : ''} onClick={() => L(!left)}>
-          目录
-        </button>
-        <button className={right ? 'active' : ''} onClick={() => R(!right)}>
-          实验设置
-        </button>
-        <button onClick={() => openDevice('tx')}>设备参数</button>
-        <button onClick={records}>实验记录</button>
-        <button
-          onClick={() =>
-            document.fullscreenElement
-              ? document.exitFullscreen()
-              : root.current.requestFullscreen?.().catch(() => msg('当前浏览器不支持全屏'))
-          }
-        >
-          全屏 / 退出
-        </button>
+        <strong>{label(task, col)}</strong>
+        <small>
+          第 {s.run} 轮 · {f.stage + 1}/{data.stages.length} · {s.name}
+        </small>
       </header>
-      {message && (
-        <div role="alert">
-          {message} <button onClick={() => msg('')}>关闭</button>
+      <Chart task={task} data={data} index={index} col={col} />
+      <div className="ec-progress">
+        <small>模型时间 {f.time.toFixed(1)} s</small>
+        <input
+          type="range"
+          aria-label="实验进度"
+          min={0}
+          max={end}
+          value={index}
+          disabled={loading}
+          onChange={(e) => jump(Number(e.target.value))}
+        />
+      </div>
+      <footer>
+        <button disabled={loading || !f.stage} onClick={() => jump(data.stages[f.stage - 1].start)}>
+          上一步
+        </button>
+        <button disabled={loading} className="btn-primary" onClick={togglePlayback}>
+          {playing ? '暂停' : index === end ? '重播' : index ? '继续' : '播放'}
+        </button>
+        <button
+          disabled={loading || index === end}
+          onClick={() => jump(data.stages[f.stage + 1]?.start ?? end)}
+        >
+          下一步
+        </button>
+        <button disabled={loading || index !== end} onClick={() => show(true)}>
+          结果对比
+        </button>
+      </footer>
+    </section>
+  )
+}
+
+export function SeriesPanel({ lab }) {
+  const { task, data, loading, message, replay, f, s, col, metric, index, custom, launch, showCustom } = lab
+  const input = useRef(null)
+  return (
+    <div className="ec series-panel panel-stack">
+      <section className="step-block">
+        <header className="series-panel-heading">
+          <strong>
+            {task.id} {task.name}
+          </strong>
+          <small>
+            {task.series} · {task.tag}
+          </small>
+        </header>
+        {message && <p role="alert">{message}</p>}
+        {loading && <p role="status">正在计算实验并加载场景…</p>}
+        <div className="series-actions">
+          <button className="btn-primary" disabled={loading} onClick={() => launch()}>
+            一键演示
+          </button>
+          <button className={custom ? 'active' : ''} disabled={loading} onClick={showCustom}>
+            {custom ? '关闭设置' : '自定义实验'}
+          </button>
         </div>
-      )}
-      <main>
-        {left && <Tree task={task} choose={(t) => choose(t)} />}
-        {!data ? (
-          <section className="ec-main">{message || '正在读取场景…'}</section>
-        ) : (
+        {custom && (
+          <Form
+            key={task.id}
+            task={task}
+            config={data?.config ?? setup(task.id).config}
+            selected={data?.selected ?? task.metrics.map((_, i) => i)}
+            start={launch}
+          />
+        )}
+        {data && (
           <>
-            <section className="ec-main">
-              <header>
-                <div>
-                  <small>
-                    {task.id}　/　{scene.name}
-                  </small>
-                  <h3>{task.name}</h3>
-                </div>
-                <em>
-                  {replay ? '历史 · ' : ''}
-                  {data.source}
-                </em>
-              </header>
-              <Stage scene={scene} data={data} index={index} />
-              <div className="ec-note">
-                <b>
-                  {s.run} 轮 · {f.stage + 1}/{data.stages.length}　{s.name}
-                </b>
-                {'　'}
-                {s.note}
-                {f.state && !s.name.includes('状态 ') && '　状态 ' + f.state}
-                {f.loss > 0 && '　遮挡 ' + fmt(f.loss) + ' dB'}
-                {f.quality != null && '　信噪比 ' + fmt(f.quality) + ' dB'}
-                {task.id === 'S05-02' && '　绿点达标 / 红点偏弱'}
-              </div>
-              <div className="ec-values">
-                {task.metrics.map((_, i) => (
-                  <button
-                    key={i}
-                    title={task.metrics[i][1]}
-                    className={i === col ? 'chosen' : ''}
-                    onClick={() => metric(i)}
-                  >
-                    {label(task, i)}
-                    <strong>{fmt(f.values[i])}</strong>
-                    <Trend data={data} index={index} col={i} />
-                  </button>
-                ))}
-              </div>
-              <Chart task={task} data={data} index={index} col={col} />
-              <div className="ec-progress">
-                <small>模型时间 {f.time.toFixed(1)} s</small>
-                <input
-                  type="range"
-                  aria-label="实验进度"
-                  min="0"
-                  max={end}
-                  value={index}
-                  onChange={(e) => jump(+e.target.value)}
-                />
-                <small>
-                  {index + 1} / {end + 1}
-                </small>
-              </div>
-              <footer>
-                <button disabled={!f.stage} onClick={() => jump(data.stages[f.stage - 1].start)}>
-                  上一步
-                </button>
+            <div className="ec-note">
+              <b>
+                {replay ? '历史回放 · ' : ''}
+                {data.source} · {s.name}
+              </b>
+              <div>{s.note}</div>
+              {f.state != null && !s.name.includes('状态 ') && <small>天线状态 {f.state}　</small>}
+              {f.loss > 0 && <small>遮挡 {fmt(f.loss)} dB　</small>}
+              {f.quality != null && <small>信噪比 {fmt(f.quality)} dB　</small>}
+              {task.id === 'S05-02' && <small>绿点达标 / 红点偏弱</small>}
+            </div>
+            <div className="ec-values">
+              {task.metrics.map((_, i) => (
                 <button
-                  className="btn-primary"
-                  onClick={() => {
-                    if (index === end) seek(0)
-                    play(!playing)
-                  }}
+                  type="button"
+                  key={i}
+                  title={task.metrics[i][1]}
+                  aria-pressed={col === i}
+                  className={col === i ? 'chosen' : ''}
+                  onClick={() => metric(i)}
                 >
-                  {playing ? '暂停' : index === end ? '重播' : index ? '继续' : '播放'}
+                  {label(task, i)}
+                  <strong>{fmt(f.values[i])}</strong>
+                  <Trend data={data} index={index} col={i} />
                 </button>
-                <button
-                  disabled={index === end}
-                  onClick={() => jump(data.stages[f.stage + 1]?.start ?? end)}
-                >
-                  下一步
-                </button>
-                <button
-                  onClick={() => {
-                    seek(0)
-                    resetClock((v) => v + 1)
-                    play(true)
-                  }}
-                >
-                  从头开始
-                </button>
-                <button onClick={() => jump(0)}>停止</button>
-                <select aria-label="播放速度" value={speed} onChange={(e) => rate(+e.target.value)}>
-                  {[0.5, 1, 2, 5, 10].map((v) => (
-                    <option value={v} key={v}>
-                      {v}×
-                    </option>
-                  ))}
-                </select>
-                <button disabled={index !== end} onClick={() => show(true)}>
-                  结果对比
-                </button>
-              </footer>
-            </section>
-            {right && (
-              <aside className="ec-info">
-                <header>
-                  <button className="btn-primary" onClick={() => launch()}>
-                    一键演示
-                  </button>
-                  <button
-                    className={custom ? 'active' : ''}
-                    onClick={() => {
-                      play(false)
-                      edit(!custom)
-                    }}
-                  >
-                    {custom ? '任务说明' : '自定义实验'}
-                  </button>
-                </header>
-                <div className="device-quick">
-                  {[
-                    ['ugv_01', '机器车'],
-                    ['dog_01', '机器狗'],
-                    ['rx', 'B210'],
-                    ['ant_rx', '流态天线'],
-                    ['env', '环境'],
-                  ].map(([id, name]) => (
-                    <button key={id} onClick={() => openDevice(id)}>
-                      {name}
-                    </button>
-                  ))}
-                </div>
-                {data.link && !data.source.includes('实测') && (
-                  <div className="profile-note">
-                    Python 链路模型 · {data.link.frequency_ghz} GHz · {data.link.bandwidth_mhz} MHz ·{' '}
-                    {data.link.tx_power_dbm} dBm
-                    {data.notes?.map((n) => (
-                      <div key={n}>{n}</div>
-                    ))}
-                    {Object.values(data.profile?.effective || {}).some(
-                      (x) => Object.keys(x).length > 0,
-                    ) && (
-                      <details>
-                        <summary>本轮设备参数快照</summary>
-                        {Object.entries(data.profile.effective).map(
-                          ([k, v]) =>
-                            Object.keys(v).length > 0 && (
-                              <div key={k}>
-                                {k} ·{' '}
-                                {Object.entries(v)
-                                  .map(([name, x]) => name + '=' + x)
-                                  .join(' / ')}
-                              </div>
-                            ),
-                        )}
-                      </details>
-                    )}
-                  </div>
-                )}
-                <LiveMetrics key={task.id} task={task} Trend={Trend} />
-                {custom ? (
-                  <Form task={task} config={data.config} selected={data.selected} start={launch} />
-                ) : (
-                  <>
-                    <h4>任务内容</h4>
-                    {task.content}
-                    <h4>实验目标</h4>
-                    {task.goal}
-                    <h4>设备 · {task.tag}</h4>流态天线、{task.id === 'S04-03' ? '' : 'B210 两台、'}
-                    {task.gear}
-                    <h4>观察指标</h4>
-                    {task.metrics.map(([n, d], i) => (
-                      <p key={n}>
-                        <b>{label(task, i)}</b>
-                        <br />
-                        {d}
-                      </p>
-                    ))}
-                    <details>
-                      <summary>当前实验参数</summary>
-                      {Object.entries(data.config).map(([k, v]) => (
-                        <div key={k}>
-                          {fields[k][0]}　{v}
-                        </div>
-                      ))}
-                    </details>
-                  </>
-                )}
-                <details>
-                  <summary>数据来源与限制</summary>
-                  仿真使用场景几何、自由空间损耗、假设的遮挡损耗与方向图。天线状态、时延扩展、误包率和切换时间等均为教学估算。播放时长压缩或拉伸到
-                  1–3 分钟。后端独立计算本轮轨迹，浏览器按时间播放。外部设备指标独立显示，不替代仿真结果。
-                </details>
-                <details>
-                  <summary>导入实测指标</summary>
-                  <p>
-                    仅回放指标，位置和时间沿用当前仿真。JSON 填写
-                    id、scene、samples。每行按任务指标顺序填写全部数值，共 {end + 1} 行。缺失用 null。
-                  </p>
-                  <button onClick={() => template(task, data)}>下载模板</button>{' '}
-                  <button
-                    onClick={() => {
-                      play(false)
-                      input.current.click()
-                    }}
-                  >
-                    选择 JSON
-                  </button>
-                  <input
-                    type="file"
-                    hidden
-                    accept=".json"
-                    ref={input}
-                    onChange={(e) => {
-                      importMeasurements(e.target.files[0])
-                      e.target.value = ''
-                    }}
-                  />
-                </details>
-              </aside>
-            )}
+              ))}
+            </div>
           </>
         )}
-      </main>
+      </section>
+      <section className="step-block">
+        <details>
+          <summary>任务说明与指标含义</summary>
+          <p>{task.content}</p>
+          <p>{task.goal}</p>
+          <p>{task.gear}</p>
+          {task.metrics.map(([n, desc], i) => (
+            <p key={n}>
+              <b>{label(task, i)}</b>　{desc}
+            </p>
+          ))}
+        </details>
+        {data && (
+          <details>
+            <summary>本轮参数与数据来源</summary>
+            {data.link && (
+              <p>
+                链路模型 · {data.link.frequency_ghz} GHz · {data.link.bandwidth_mhz} MHz ·{' '}
+                {data.link.tx_power_dbm} dBm
+              </p>
+            )}
+            {Object.entries(data.config).map(([k, v]) => (
+              <div key={k}>
+                {fields[k]?.[0] || k}　{v}
+              </div>
+            ))}
+            {Object.entries(data.profile?.effective || {})
+              .filter(([, values]) => Object.keys(values).length)
+              .map(([device, values]) => (
+                <p key={device}>
+                  <b>{device}</b>　
+                  {Object.entries(values)
+                    .map(([field, value]) => field + '=' + value)
+                    .join(' / ')}
+                </p>
+              ))}
+            {data.notes?.map((n) => (
+              <p key={n}>{n}</p>
+            ))}
+            <p>仿真数据由 Python 模型计算。外部设备读数另行显示。</p>
+          </details>
+        )}
+        <LiveMetrics key={task.id} task={task} Trend={Trend} />
+        {data && (
+          <details>
+            <summary>导入实测指标</summary>
+            <p>回放沿用仿真位置和时间。模板包含 {lab.end + 1} 行样本，缺失指标用 null。</p>
+            <button onClick={() => template(task, data)}>下载模板</button>{' '}
+            <button
+              onClick={() => {
+                lab.pause()
+                input.current.click()
+              }}
+            >
+              选择 JSON
+            </button>
+            <input
+              type="file"
+              hidden
+              accept=".json"
+              ref={input}
+              onChange={(e) => {
+                lab.importMeasurements(e.target.files[0])
+                e.target.value = ''
+              }}
+            />
+          </details>
+        )}
+      </section>
+    </div>
+  )
+}
+
+export function SeriesDialogs({ lab }) {
+  const { results, data, task, show, history, list, choose, records } = lab
+  if (!results && !history) return null
+  return (
+    <div className="ec">
       {results && data && <Results data={data} task={task} close={() => show(false)} />}
       {history && (
         <div className="ec-modal">
@@ -753,7 +760,7 @@ export default function Center({ exit }) {
             {history.map((r) => (
               <div className="ec-record" key={r.date}>
                 <div>
-                  {r.id} {find(r.id).name}
+                  {r.id} {find(r.id)?.name}
                   <br />
                   <small>
                     {new Date(r.date).toLocaleString()} · {r.source}
@@ -764,7 +771,7 @@ export default function Center({ exit }) {
                     key={n}
                     onClick={async () => {
                       const row = await getRun(r.date)
-                      if (row) choose(find(r.id), row.data, j === 1)
+                      if (row && find(r.id)) choose(find(r.id), row.data, j === 1)
                     }}
                   >
                     {n}

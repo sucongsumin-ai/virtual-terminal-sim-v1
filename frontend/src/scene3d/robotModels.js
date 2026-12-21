@@ -152,7 +152,8 @@ function createStatusTag(initialTitle) {
 
   let lastKey = '';
   const update = (id, state, batteryPct, accentColor) => {
-    const key = `${id}|${state}|${Math.round(batteryPct)}`;
+    const batteryLabel = batteryPct == null ? "—" : `${Math.round(batteryPct)}%`;
+    const key = `${id}|${state}|${batteryLabel}`;
     if (key === lastKey) return;
     lastKey = key;
 
@@ -179,10 +180,10 @@ function createStatusTag(initialTitle) {
     ctx.textAlign = 'center';
     ctx.fillText(state, 156, 33);
 
-    ctx.fillStyle = batteryPct < 25 ? '#f87171' : '#16a34a';
+    ctx.fillStyle = batteryPct == null ? '#94a3b8' : batteryPct < 25 ? '#f87171' : '#16a34a';
     ctx.font = 'bold 17px Consolas, monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(`${Math.round(batteryPct)}%`, 262, 33);
+    ctx.fillText(batteryLabel, 262, 33);
 
     tex.needsUpdate = true;
   };

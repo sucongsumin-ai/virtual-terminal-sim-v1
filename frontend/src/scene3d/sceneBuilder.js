@@ -266,16 +266,51 @@ function segmentCrossesRects(a, b, rects, planeY, pad = 0.25) {
   return pointInRects(ix, iz, rects, pad);
 }
 
+function surveyBox(group, x, y, z, w, d, h, color) {
+  const part = addBoxWithEdges(group, w, h, d, color);
+  part.position.set(x, z + h / 2, y);
+  return part;
+}
+
+// The station and the experiment layer use the same B210 and panel antenna.
+export function createSurveyRadio({ text, role, stand = true, lab = true, labelSize = 1.42 }) {
+  const root = new THREE.Group();
+  const mast = new THREE.Group();
+  const payload = new THREE.Group();
+  root.add(mast, payload);
+  if (stand) surveyBox(root, 0, 0, 0, .46, .42, .09, 0x263d50);
+  if (stand) surveyBox(mast, 0, 0, 0, .065, .065, 1, 0xa6b6bf);
+  const panel = surveyBox(payload, 0, 0, -.22, .09, .38, .44, 0x117b83);
+  panel.userData.device = role && 'ant_' + role;
+  if (lab) {
+    surveyBox(payload, 0, 0, -.56, .58, .45, .06, 0x344d5d);
+    const radio = surveyBox(payload, 0, 0, -.50, .28, .22, .09, 0xbcc7cc);
+    radio.userData.device = role;
+    const socket = surveyBox(payload, 0, -.117, -.48, .19, .015, .035, 0x143a53);
+    socket.userData.device = role;
+    const stripe = surveyBox(payload, 0, 0, -.04, .115, .32, .035, 0x61e1c6);
+    stripe.userData.device = role && 'ant_' + role;
+  }
+  const label = makeLabelSprite(text, 'rgba(8,91,102,.93)');
+  label.scale.set(labelSize, labelSize / 4, 1);
+  root.add(label);
+  function setPose(height, azimuth = 0) {
+    mast.position.y = .09;
+    mast.scale.y = Math.max(.1, height - .09);
+    payload.position.y = height;
+    payload.rotation.y = -azimuth;
+    label.position.y = height + .52;
+  }
+  setPose(1.2);
+  return { root, setPose, label };
+}
+
 function addSurveyEquipment(scene, floor) {
   const spec = scene.survey;
   if (!spec) return;
   const lab = scene.scene_id === 'fluid_lab';
   const range = scene.scene_id === 'open_range';
-  function box(group, x, y, z, w, d, h, color) {
-    const part = addBoxWithEdges(group, w, h, d, color);
-    part.position.set(x, z + h / 2, y);
-    return part;
-  }
+  const box = surveyBox;
   function label(group, text, x, y, z, size) {
     const tag = makeLabelSprite(text, 'rgba(8,91,102,.93)');
     tag.scale.set(size, size / 4, 1);
@@ -285,16 +320,14 @@ function addSurveyEquipment(scene, floor) {
   for (const p of scene.waypoints.filter(w => spec.stations.includes(w.point_id))) {
     const g = floor(p.floor_idx ?? 0);
     const { x, y, z = 0 } = p;
-    box(g,x,y,z,.46,.42,.09,0x263d50);
-    box(g,x,y,z+.09,.065,.065,1.1,0xa6b6bf);
-    box(g,x,y,z+.98,.09,.38,.44,0x117b83);
-    if (lab) {
-      box(g,x,y,z+.64,.58,.45,.06,0x344d5d);
-      box(g,x,y,z+.7,.28,.22,.09,0xbcc7cc);
-      box(g,x,y-.117,z+.72,.19,.015,.035,0x143a53);
-      box(g,x,y,z+1.16,.115,.32,.035,0x61e1c6);
-    }
-    label(g,lab ? p.point_id + ' · B210' : '基站 ' + p.point_id, x,y,z+1.72,range ? 5 : 1.42);
+    const station = createSurveyRadio({
+      text: lab ? p.point_id + ' · B210' : '基站 ' + p.point_id,
+      lab,
+      labelSize: range ? 5 : 1.42,
+    });
+    station.root.position.set(x, z, y);
+    station.root.userData.surveyStation = true;
+    g.add(station.root);
   }
   const g = floor(0);
   for (const p of spec.samples || []) {

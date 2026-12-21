@@ -3,6 +3,8 @@ import React, { useState } from 'react';
 
 const TopBar = React.memo(function TopBar({
   scenes,
+  seriesMenu,
+  seriesActive = false,
   currentSceneId,
   viewMode,
   speedMultiplier,
@@ -22,7 +24,6 @@ const TopBar = React.memo(function TopBar({
     <header className="top-bar">
       <div className="brand">
         <span>三维无线通信仿真平台</span>
-        <button className="btn-primary" onClick={() => { location.hash = 'experiments'; }}>通信实验中心</button>
         <button onClick={() => openDevice("ugv_01")}>设备参数</button>
         <span
           style={{
@@ -47,6 +48,7 @@ const TopBar = React.memo(function TopBar({
       </div>
 
       <div className="top-controls">
+        {seriesMenu}
         <div className="ctrl-group">
           <span className="ctrl-label">场景</span>
           <select
@@ -110,27 +112,29 @@ const TopBar = React.memo(function TopBar({
         <div className="ctrl-group">
           <span
             className="clock-label"
-            title={`电量档位：${simClock?.battery_profile === 'realistic' ? '真实功率模型（48V/24Ah，充电 1.5h）' : '演示加速（充电 +3.0%/min）'}；仿真时间按倍速推进，墙钟时间按真实流逝`}
+            title={seriesActive ? '当前任务的模型时间，播放进度受倍速控制' : `电量档位：${simClock?.battery_profile === 'realistic' ? '真实功率模型（48V/24Ah，充电 1.5h）' : '演示加速（充电 +3.0%/min）'}；仿真时间按倍速推进，墙钟时间按真实流逝`}
           >
-            {simClock?.replay ? '历史回放（只读）· 仿真 ' : '实时 · 仿真 '}{(simClock?.sim_time_s ?? 0).toFixed(1)}s · 墙钟 {(simClock?.wall_time_s ?? 0).toFixed(1)}s
+            {seriesActive ? '任务仿真 ' : simClock?.replay ? '历史回放（只读）· 仿真 ' : '实时 · 仿真 '}
+            {(simClock?.sim_time_s ?? 0).toFixed(1)}s
+            {!seriesActive && ` · 墙钟 ${(simClock?.wall_time_s ?? 0).toFixed(1)}s`}
           </span>
-          <button
+          {!seriesActive && <button
             className={simClock?.battery_profile === 'realistic' ? 'active' : ''}
             title="切到真实功率档（续航测算用；日常演示请用演示档）"
             onClick={() => onBatteryProfileChange?.(simClock?.battery_profile === 'realistic' ? 'demo' : 'realistic')}
           >
             切{simClock?.battery_profile === 'realistic' ? '演示档' : '真实档'}
-          </button>
+          </button>}
         </div>
 
         {/* P2-4：窄屏下“全局复位”只留图标（.reset-btn .reset-text 隐藏）。 */}
-        <button className="reset-btn" title="全局复位" onClick={onReset}>
+        <button className="reset-btn" title={seriesActive ? "复位当前实验进度" : "全局复位"} onClick={onReset}>
           <span aria-hidden="true">↺ </span>
-          <span className="reset-text">全局复位</span>
+          <span className="reset-text">{seriesActive ? "实验复位" : "全局复位"}</span>
         </button>
       </div>
     </header>
-    {speedMultiplier !== 1 && (
+    {!seriesActive && speedMultiplier !== 1 && (
       <div className="speed-warning" role="alert">
         当前倍速 {speedMultiplier}× ≠ 1×，时延数字不作数——时延演示和测量请切回 1×。
         <button type="button" onClick={() => onSpeedChange(1)}>切回 1×</button>

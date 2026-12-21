@@ -31,6 +31,7 @@ from backend.engine.pathfinder import TerrainUnreachableError
 from backend.engine.simulator import CollectionBusy, DuplicateTask, SimulationEngine
 from backend.run_history import RunHistory
 from backend.lab_api import lab_router
+from backend.experiment_runs import experiment_runs_router
 from backend.models import (
     AlignmentModeRequest,
     GimbalControlRequest,
@@ -176,6 +177,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Virtual Terminal Simulation System (V1)", version="1.0.0", lifespan=lifespan)
 
 app.include_router(lab_router(engine))
+experiment_router = experiment_runs_router(engine)
+app.include_router(experiment_router)
+app.include_router(experiment_router, prefix="/api/v1", include_in_schema=False)
 
 app.add_middleware(
     CORSMiddleware,

@@ -1,21 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
-import { TERMINALS } from '../terminals';
+import { STATE_LABELS, TERMINALS } from '../terminals';
 import { CollectionPanel, RUN_STATES } from './CollectionPanel';
 import DecisionTimeline from './DecisionTimeline';
 import SurveyPanel from './SurveyPanel';
 import ExperimentPanel from './ExperimentPanel';
-
-const STATE_LABELS = {
-  IDLE: '待命中',
-  MOVING: '移动中',
-  DWELLING: '停泊作业',
-  PAUSED: '已暂停',
-  RETURNING: '返航中',
-  CHARGING: '充电中',
-  COMPLETED: '已完成',
-  ERROR: '异常告警',
-};
 
 // 终端小卡片上的状态短标签（两行卡片第一行用，卡片窄，短字才放得下）。
 const STATE_SHORT = {
@@ -87,6 +76,8 @@ const DOG_TASKS = [
 ];
 
 export default function ControlPanel({
+  seriesPanel = null,
+  onExitSeries,
   replayActive = false,
   sceneData,
   telemetry,
@@ -155,7 +146,8 @@ export default function ControlPanel({
 
   const panelBodyRef = useRef(null);
   const compareSummaryRef = useRef(null);
-  const [activeTab, setActiveTab] = useState('collect');
+  const [liveTab, setActiveTab] = useState('collect');
+  const activeTab = seriesPanel ? 'demo' : liveTab;
   const [showTelemetryDetail, setShowTelemetryDetail] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -475,21 +467,21 @@ export default function ControlPanel({
       <aside className={`right-panel ${collapsed ? 'collapsed' : ''}`}>
         <header className="panel-header-cards">
           <div className="panel-header-row">
-            <strong>终端</strong>
+            <strong>{seriesPanel && !Object.keys(telemetry || {}).length ? "固定站点实验" : "终端"}</strong>
             <button type="button" onClick={onOpenHistory}>运行记录</button>
           </div>
           <div className="terminal-tabs" aria-label="终端切换">
-            {Object.entries(TERMINALS).map(([id, { color }]) => {
+            {Object.entries(TERMINALS).filter(([id]) => !seriesPanel || telemetry?.[id]).map(([id, { color }]) => {
               const terminal = telemetry?.[id];
               const state = terminal?.task_state;
               const stateLabel = STATE_LABELS[state] || state || '等待遥测';
-              const batteryPct = terminal ? Math.round(terminal.battery_pct) : null;
+              const batteryPct = terminal?.battery_pct == null ? null : Math.round(terminal.battery_pct);
               const battery = batteryPct == null ? '—' : `${batteryPct}%`;
               return (
                 <button key={id} type="button" className="terminal-card"
                   aria-pressed={selectedTerminal === id}
                   aria-label={`${id} ${stateLabel} ${battery}`}
-                  title={stateLabel} style={{ '--terminal-color': color }}
+                  title={seriesPanel ? `${stateLabel} · 电量来自主仿真终端遥测` : stateLabel} style={{ '--terminal-color': color }}
                   onClick={() => { onSelectTerminal(id); onFocusTerminal?.(id); }}>
                   <span className="terminal-card-row">
                     <span className="terminal-dot" data-state={state} />
@@ -513,8 +505,9 @@ export default function ControlPanel({
             <button key={tab} className={`tab-btn ${activeTab === tab ? 'active' : ''}`}
               aria-pressed={activeTab === tab}
               onClick={() => {
+                if (seriesPanel && tab !== 'demo') onExitSeries?.();
                 setActiveTab(tab);
-                panelBodyRef.current.scrollTop = 0;
+                if (panelBodyRef.current) panelBodyRef.current.scrollTop = 0;
               }}>
               {title}
             </button>
@@ -522,6 +515,7 @@ export default function ControlPanel({
         </nav>
 
         <div className="panel-scroll-body" ref={panelBodyRef}>
+          {seriesPanel || <>
           {activeTab === 'survey' && sceneData && <SurveyPanel key={sceneData.scene_id} scene={sceneData} replay={replayActive} />}
           <div className="panel-stack" hidden={activeTab !== 'collect'}>
             <section className="step-block">
@@ -1198,11 +1192,12 @@ export default function ControlPanel({
               </section>
             </div>
           )}
+          </>}
         </div>
 
         {/* P2-7：面板底部不再常挂“返航充电”按钮（已收进手动页详情卡片）；
             平时无状态行时整条底部栏不渲染，只在有协同 / 演示 / 采集 / 任务命令行时出现。 */}
-        {(coopState?.active || demoActive || collecting || commandTerminal) && (
+        {!seriesPanel && (coopState?.active || demoActive || collecting || commandTerminal) && (
         <div className="panel-footer-bar">
           {coopState?.active && (
             <div className={`coop-strip ${coopState.link_status === 'WARN' ? 'warn' : ''}`}>

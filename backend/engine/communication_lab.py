@@ -99,7 +99,7 @@ def tracker(params):
     return step
 
 
-def simulate(task, settings, scenes, snapshot=None):
+def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
     c, sid = validate(task, settings)
     scene = scenes.get(sid)
     snapshot = snapshot or profiles()
@@ -228,6 +228,8 @@ def simulate(task, settings, scenes, snapshot=None):
             prev = t
 
     def emit(p, a, b, values, **kw):
+        if check_deadline is not None:
+            check_deadline()
         if len(frames) >= 25000:
             raise ValueError("样本量过大，请降低采样率或重复轮数")
         frames.append(

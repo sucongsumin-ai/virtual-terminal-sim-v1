@@ -36,11 +36,27 @@ async function request(path, { signal, timeoutMs = 10000, ...options } = {}) {
   return data;
 }
 
+async function runExperiment(payload) {
+  const timeoutMs = 35000;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const accepted = await request('/experiment-runs', { method: 'POST', body: JSON.stringify(payload), signal });
+  const url = '/experiment-runs/' + encodeURIComponent(accepted.task_id);
+  while (!signal.aborted) {
+    const run = await request(url, { signal });
+    if (run.state === 'COMPLETED') return request(url + '/replay', { signal, timeoutMs });
+    if (run.state === 'FAILED' || run.state === 'CANCELLED') {
+      throw new Error(run.error || '通信实验未完成');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('实验查询超时');
+}
+
 export const api = {
   probe: (id,serial,channel)=>request('/lab/devices/'+id+'/probe',{method:'POST',body:JSON.stringify({serial,channel}),timeoutMs:20000}),
   devices: () => request('/lab/devices'),
   saveDevice: (id,values,revision) => request('/lab/devices/'+id,{method:'PUT',body:JSON.stringify({values,revision})}),
-  labRun: (id,config) => request('/lab/'+id+'/simulate',{method:'POST',body:JSON.stringify(config),timeoutMs:30000}),
+  runExperiment,
   latest: (id) => request('/lab/'+id+'/latest',{timeoutMs:1500}),
   survey: (id, data) => request(`/scenes/${id}/survey`, { method: 'POST', body: JSON.stringify(data) }),
   getScenes: () => request('/scenes'),
