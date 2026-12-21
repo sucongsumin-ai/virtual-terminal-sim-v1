@@ -320,3 +320,80 @@ def test_heatmap_grid_consistent_with_pair_metrics():
     assert wall_cells and all(not c["walkable"] for c in wall_cells)
     print(f"[热力图] {len(heat['cells'])} 格，门洞格 ({cell['x']},{cell['y']}) "
           f"SNR {cell['snr_db']} dB 与复算一致，墙内格不可通行")
+
+
+def _arrive_for_verification():
+    engine = high_wall_engine()
+    assign(engine, [(27.0, 14.0)])
+    assert run_until(engine, lambda e: e.auto_mast.phase == "POSITION_VERIFYING")
+    return engine, engine.terminals["ugv_01"]
+
+
+def test_verify_manual_intervention_not_false_arrival():
+    for action in ("off", "pause", "resume"):
+        engine, term = _arrive_for_verification()
+        task_id = term.task_id
+        if action == "off":
+            engine.set_auto_mast_mode("off")
+        elif action == "pause":
+            engine.execute_command("ugv_01", CommandRequest(command=CommandType.PAUSE))
+        engine.execute_command("ugv_01", CommandRequest(command=CommandType.RESUME))
+        engine.step(DT)
+        assert term.task_id == task_id and term.current_wp_idx == 0
+        assert term.path and math.dist(term.path[-1][:2], (27, 14)) < .6
+        assert run_until(engine, lambda e: term.task_id is None)
+        assert math.dist((term.pose.x, term.pose.y), (27, 14)) < 1
+
+
+def test_manual_resume_blocked_replan_does_not_consume_waypoint(monkeypatch):
+    from backend.engine.pathfinder import TerrainUnreachableError
+    engine, term = _arrive_for_verification()
+
+    def blocked(*args):
+        raise TerrainUnreachableError("blocked")
+
+    monkeypatch.setattr(term, "parking_path", blocked)
+    engine.execute_command("ugv_01", CommandRequest(command=CommandType.RESUME))
+    engine.step(DT)
+    assert term.state == TaskState.ERROR and term.current_wp_idx == 0
+
+
+def test_high_mast_retest_uses_fresh_window():
+    engine, term = _arrive_for_verification()
+    ctrl = engine.auto_mast
+    low = {"align_ok": True, "snr_db": 45.0}
+    high = {"align_ok": True, "snr_db": 70.0}
+    ctrl._in_position_verifying(ctrl.config.verify_timeout_s, low)
+    assert term.target_lift_height == ctrl.config.target_mast_m
+    ctrl._in_position_verifying(7, high)  # 升杆中提前达到门限不算成功
+    assert ctrl.phase == "POSITION_VERIFYING"
+    term.lift_height = term.target_lift_height
+    ctrl._in_position_verifying(DT, low)
+    assert ctrl.phase == "POSITION_VERIFYING"
+    ctrl._in_position_verifying(ctrl.config.recovery_hold_s, high)
+    assert latest(engine)["outcome"] == "recovered_after_position_selection"
+
+
+def test_obstacle_added_before_detour_departure():
+    engine = high_wall_engine()
+    assign(engine, [(27.0, 14.0)])
+    assert run_until(engine, lambda e: e.auto_mast.phase == "POSITION_SELECTION")
+    selected = latest(engine)["position_selection"]["selected"]
+    term = engine.terminals["ugv_01"]
+    stop = term.pose.x, term.pose.y
+    engine.inject_obstacle(ObstacleFaultRequest(action="add", x=selected["x"],
+                                               y=selected["y"], w=1, h=1))
+    assert run_until(engine, lambda e: e.auto_mast.phase == "FAILED_HOLD", max_s=25)
+    assert term.state == TaskState.PAUSED and (term.pose.x, term.pose.y) == stop
+
+
+def test_detour_excludes_dwell_and_return():
+    for state in (TaskState.DWELLING, TaskState.RETURNING):
+        engine = high_wall_engine()
+        assign(engine, [(27.0, 14.0)])
+        assert run_until(engine, lambda e: e.auto_mast.phase == "VERIFYING")
+        term = engine.terminals["ugv_01"]
+        term._paused_from_state = state
+        assert run_until(engine, lambda e: e.auto_mast.phase == "FAILED_HOLD", max_s=10)
+        assert term.state == TaskState.PAUSED and not term._detour_active
+        assert latest(engine)["position_selection"] is None

@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BUFFER_KEEP_S, chartWindow } from '../chartWindow';
 
 // 第 4 步实时 SNR 曲线：数据只取后端 link_state（与自动升杆控制器同源，
 // pair_metrics + link_metrics_for_pair），前端只缓冲/绘图，不重复公式。
 // 接收与绘图刷新解耦：20 Hz 遥测全部入环形缓冲，绘图 rAF 节流到 ~12 fps。
 const WINDOWS = [30, 60, 120, 300];
-const BUFFER_KEEP_S = 360;
+
 const DRAW_INTERVAL_MS = 80;
 
 const GRADE_COLORS = { '优': '#16a34a', '中': '#d97706', '差': '#dc2626' };
 
 export default function SnrChart({
   subscribeTelemetry,
+  disconnected = false,
   thresholds,
   markers,
   selectedEventId,
@@ -39,6 +41,8 @@ export default function SnrChart({
     if (sceneRef.current !== sceneId) {
       sceneRef.current = sceneId;
       bufferRef.current = [];
+      taskStartRef.current = null;
+      taskIdRef.current = null;
       setCurrent(null);
     }
   }, [sceneId]);
@@ -158,16 +162,7 @@ export default function SnrChart({
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
       const latestT = buf.length ? buf[buf.length - 1].t : 30;
-      let tStart; let tEnd; let span;
-      if (win === 'task' && taskStartRef.current != null) {
-        tStart = taskStartRef.current;
-        span = Math.min(360, Math.max(10, latestT - tStart + 1.5));
-        tEnd = tStart + span;
-      } else {
-        span = win === 'task' ? 30 : win;
-        tEnd = latestT;
-        tStart = tEnd - span;
-      }
+      const { tStart, tEnd, span } = chartWindow(win, taskStartRef.current, latestT);
       const winS = span;
 
       // 纵轴：固定下限附近 + 按数据扩展，避免跳动；分级阈值取后端下发值。
@@ -184,7 +179,8 @@ export default function SnrChart({
       const y = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * plotH;
 
       // 质量分级色带（优/中/差，展示分级）。
-      const bands = [
+      const hasGrades = Number.isFinite(th?.gradeGood) && Number.isFinite(th?.gradeFair);
+      const bands = th?.historical && !hasGrades ? [] : [
         [gradeGood, yMax, 'rgba(22,163,74,0.07)', '优'],
         [gradeFair, gradeGood, 'rgba(217,119,6,0.08)', '中'],
         [yMin, gradeFair, 'rgba(220,38,38,0.06)', '差'],
@@ -352,11 +348,11 @@ export default function SnrChart({
   const header = useMemo(() => current, [current]);
 
   return (
-    <section className={`snr-chart ${collapsed ? 'collapsed' : ''}`} aria-label={replayData ? '历史 SNR 曲线' : '实时 SNR 曲线'}>
+    <section className={`snr-chart ${collapsed ? 'collapsed' : ''}`} aria-label={replayData ? '历史 SNR 曲线' : disconnected ? 'SNR 曲线暂停更新' : '实时 SNR 曲线'}>
       <header className="snr-chart-head">
         <div className="snr-chart-title">
-          <strong>{replayData ? 'SNR 历史曲线（回放）' : 'SNR 实时曲线'}</strong>
-          <span className="snr-chart-sub">仿真时间 · ugv_01 ↔ ugv_02{replayData ? ' · 历史回放范围' : windowS === 'task' ? ' · 当前任务范围' : ` · 最近 ${windowS}s`}</span>
+          <strong>{replayData ? 'SNR 历史曲线' : disconnected ? 'SNR 暂停更新' : 'SNR 实时曲线'}</strong>
+          <span className="snr-chart-sub">仿真时间 · ugv_01 ↔ ugv_02{windowS === 'task' ? ` · 最多 ${BUFFER_KEEP_S}s` : ` · 最近 ${windowS}s`}</span>
         </div>
         <div className="snr-chart-now" role="status">
           {header ? (
@@ -377,7 +373,7 @@ export default function SnrChart({
         <div className="snr-chart-tools">
           <button type="button" className={windowS === 'task' ? 'active' : ''}
             aria-pressed={windowS === 'task'} onClick={() => setWindowS('task')}
-            title="按当前任务起点显示，过滤部署/准备阶段">当前任务</button>
+            title={`从起点显示，超过 ${BUFFER_KEEP_S} 秒后滚动`}>{replayData ? '回放区间' : '当前任务'}</button>
           {WINDOWS.map((w) => (
             <button key={w} type="button" className={windowS === w ? 'active' : ''}
               aria-pressed={windowS === w} onClick={() => setWindowS(w)}>

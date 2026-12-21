@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, createTelemetrySocket, setReplayReadonly } from './api/client';
+import { api, createTelemetrySocket, setReplayReadonly, setTelemetryOnline } from './api/client';
 import { DeviceDialog } from './experiments/Devices';
 import { SeriesDialogs, SeriesMenu, SeriesPanel, SeriesTimeline, useSeriesExperiment } from './experiments/SeriesExperiments';
 import { experimentFrame } from './experiments/sceneLayer';
+import { assertLiveSnapshot, sceneOverlays, recordedThresholds } from './replayIsolation';
+import { hasActiveWork } from './panelState';
 import TopBar from './components/TopBar';
 import ControlPanel from './components/ControlPanel';
 import LogDrawer from './components/LogDrawer';
@@ -69,10 +71,25 @@ export default function App() {
   // 注意：不能在 render 期无条件同步 replayRef——进入回放加载场景时
   // replay 状态尚为 null，会把隔离占位覆盖掉，实时帧随即切回实时场景。
   useEffect(() => { if (replay) replayRef.current = replay; }, [replay]);
-  const liveSceneIdRef = useRef(null);
+  const replayTransition = useRef(false);
   const [obstacles, setObstacles] = useState([]);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
   const [wsConnected, setWsConnected] = useState(false);
+  const [lastFrame, setLastFrame] = useState(null);
+  const changeDialog = useRef(null);
+  const resolveChange = useRef(null);
+  const [changeLabel, setChangeLabel] = useState('');
+  const busy = useRef(false);
+  busy.current = hasActiveWork({ telemetry, coopState, collection, dualAlignDemo, linkCompare, experiment });
+  const confirmChange = (label) => {
+    if (!busy.current) return Promise.resolve(true);
+    if (resolveChange.current) return Promise.resolve(false);
+    setChangeLabel(label);
+    const dialog = changeDialog.current;
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    return new Promise(resolve => { resolveChange.current = resolve; });
+  };
   // 双时钟 + 电量档位（方案 §2.4）：遥测同时标仿真时间/墙钟时间与档位。
   const [simClock, setSimClock] = useState({ sim_time_s: 0, wall_time_s: 0, battery_profile: 'demo' });
 
@@ -95,6 +112,9 @@ export default function App() {
 
   const seenEventIdsRef = useRef(new Set());
   const currentSceneIdRef = useRef(null);
+  // currentSceneIdRef 可能还在请求地图；收到与已显示地图相符的帧后才允许写入。
+  const displayedSceneId = useRef(null);
+  useEffect(() => { displayedSceneId.current = sceneData?.scene_id; }, [sceneData]);
   const viewModeRef = useRef('COMM');
   const bannerTimerRef = useRef(null);
   const liveTelemetryRef = useRef({
@@ -147,10 +167,8 @@ export default function App() {
     });
   }, []);
 
-  const loadSceneJson = useCallback(async (sceneId) => {
-    currentSceneIdRef.current = sceneId;
-    const data = await api.getScene(sceneId);
-    if (currentSceneIdRef.current !== sceneId) return;
+  const displayScene = useCallback((data) => {
+    currentSceneIdRef.current = data.scene_id;
     setSceneData(data);
     setDraftWaypoints([]);
     if ((data.floors?.length || 1) > 1) {
@@ -160,36 +178,53 @@ export default function App() {
     }
   }, []);
 
+  const loadSceneJson = useCallback(async (sceneId) => {
+    currentSceneIdRef.current = sceneId;
+    const data = await api.getScene(sceneId);
+    if (replayRef.current || currentSceneIdRef.current !== sceneId) return;
+    displayScene(data);
+  }, [displayScene]);
+
+  const commitUiState = useCallback((msg, obstacleKey) => {
+    lastUiFlushRef.current = performance.now();
+    setTelemetry(msg.terminals);
+    setLastFrame(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+    setCoopState(msg.coop_state || null);
+    setAlignment(msg.pair_alignment ?? null);
+    setLinkState(msg.link_state ?? msg.pair_alignment ?? null);
+    setAlignmentMode(msg.alignment_mode ?? 'off');
+    setCollection(msg.collection ?? null);
+    setDualAlignDemo(msg.dual_align_demo ?? null);
+    setLinkCompare(msg.link_compare ?? null);
+    setExperiment(msg.experiment ?? null);
+    setAutoMast(msg.auto_mast ?? null);
+    setLinkParamsStatus(msg.link_params_status ?? null);
+    if (obstacleKey !== lastObstacleKeyRef.current) {
+      lastObstacleKeyRef.current = obstacleKey;
+      setObstacles(msg.obstacles || []);
+    }
+    setSpeedMultiplier(msg.speed_multiplier || 1);
+    setSimClock({
+      sim_time_s: msg.sim_time_s ?? 0,
+      wall_time_s: msg.wall_time_s ?? 0,
+      battery_profile: msg.battery_profile ?? 'demo',
+    });
+  }, []);
+
   // Initial load + WS subscription
   useEffect(() => {
     let mounted = true;
-    const commitUiState = (msg, obstacleKey) => {
-      lastUiFlushRef.current = performance.now();
-      setTelemetry(msg.terminals);
-      if (msg.coop_state) setCoopState(msg.coop_state);
-      setAlignment(msg.pair_alignment ?? null);
-      setLinkState(msg.link_state ?? msg.pair_alignment ?? null);
-      setAlignmentMode(msg.alignment_mode ?? 'off');
-      setCollection(msg.collection ?? null);
-      setDualAlignDemo(msg.dual_align_demo ?? null);
-      setLinkCompare(msg.link_compare ?? null);
-      setExperiment(msg.experiment ?? null);
-      setAutoMast(msg.auto_mast ?? null);
-      setLinkParamsStatus(msg.link_params_status ?? null);
-      if (obstacleKey !== lastObstacleKeyRef.current) {
-        lastObstacleKeyRef.current = obstacleKey;
-        setObstacles(msg.obstacles || []);
-      }
-      setSpeedMultiplier(msg.speed_multiplier || 1);
-      setSimClock({
-        sim_time_s: msg.sim_time_s ?? 0,
-        wall_time_s: msg.wall_time_s ?? 0,
-        battery_profile: msg.battery_profile ?? 'demo',
-      });
+    let staleTimer;
+    const markOffline = () => {
+      clearTimeout(staleTimer);
+      setTelemetryOnline(false);
+      setWsConnected(false);
+      setPickMode(false);
     };
 
     const pushLiveSnapshot = (msg) => {
       const snapshot = {
+        sceneId: msg.scene_id,
         terminals: msg.terminals,
         coopState: msg.coop_state || null,
         alignment: msg.pair_alignment ?? null,
@@ -227,10 +262,15 @@ export default function App() {
     const closeWs = createTelemetrySocket(
       (msg) => {
         if (!mounted) return;
-        if (msg.type === 'telemetry') {
-          if (msg.scene_id) liveSceneIdRef.current = msg.scene_id;
+        if (msg.type === 'telemetry' && msg.scene_id && msg.terminals) {
           if (replayRef.current) return; // 历史回放隔离：实时遥测不进沙盘/面板
-          pushLiveSnapshot(msg);
+          clearTimeout(staleTimer);
+          staleTimer = setTimeout(markOffline, 3000);
+          const ready = displayedSceneId.current === msg.scene_id
+            && Boolean(msg.terminals.ugv_01 && msg.terminals.ugv_02 && msg.terminals.dog_01);
+          setTelemetryOnline(ready);
+          setWsConnected(ready);
+          if (!ready) setPickMode(false);
           const hasEvents = Boolean(msg.events?.length);
           if (hasEvents) appendEvents(msg.events);
           if (msg.scene_id && msg.scene_id !== currentSceneIdRef.current) {
@@ -239,6 +279,8 @@ export default function App() {
             });
           }
 
+          if (!ready) return;
+          pushLiveSnapshot(msg);
           const obstacleKey = JSON.stringify(msg.obstacles || []);
           const discreteKey = getDiscreteKey(msg, obstacleKey);
           const now = performance.now();
@@ -268,19 +310,21 @@ export default function App() {
         }
       },
       (connected) => {
-        if (mounted) setWsConnected(connected);
+        if (mounted && !connected) markOffline();
       }
     );
 
     return () => {
       mounted = false;
+      clearTimeout(staleTimer);
+      setTelemetryOnline(false);
       if (uiFlushTimerRef.current) {
         clearTimeout(uiFlushTimerRef.current);
         uiFlushTimerRef.current = null;
       }
       closeWs();
     };
-  }, [appendEvents, loadSceneJson, showBanner]);
+  }, [appendEvents, loadSceneJson, showBanner, commitUiState]);
 
   // Press Esc to exit map pick mode cleanly
   useEffect(() => {
@@ -307,6 +351,19 @@ export default function App() {
       showBanner(`切换场景失败: ${err.message}`);
     }
   }, [showBanner]);
+
+  const ensureExperimentScene = async (sceneId) => {
+    if (sceneId === displayedSceneId.current) return true;
+    if (!await confirmChange('切换实验场景')) return false;
+    await api.sendCommand('ugv_01', 'SWITCH_SCENE', sceneId);
+    // 不能靠固定延时猜测后端和地图都切好了。
+    for (let i = 0; i < 60; i += 1) {
+      if (displayedSceneId.current === sceneId && liveTelemetryRef.current.sceneId === sceneId
+          && !replayRef.current) return true;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('实验场景尚未同步，请检查连接后重试');
+  };
 
   const handleSpeedChange = useCallback(async (sp) => {
     try {
@@ -458,11 +515,12 @@ export default function App() {
   const heatmapDataRef = useRef(null);
   heatmapDataRef.current = heatmapData;
   const refreshHeatmap = useCallback(async () => {
-    if (heatmapInFlightRef.current) return;
+    if (replayRef.current || heatmapInFlightRef.current) return;
     heatmapInFlightRef.current = true;
     setHeatmapLoading(true);
     try {
-      setHeatmapData(await api.getHeatmap(1.0, 2.2));
+      const grid = await api.getHeatmap(1.0, 2.2);
+      if (!replayRef.current && grid.scene_id === currentSceneIdRef.current) setHeatmapData(grid);
     } catch (err) {
       // 已有旧网格时保留展示（面板标注其仿真时间），不弹横幅打断演示。
       if (!heatmapDataRef.current) showBanner(`热力图加载失败: ${err.message}`);
@@ -473,6 +531,7 @@ export default function App() {
   }, [showBanner]);
 
   const handleToggleHeatmap = async (visible) => {
+    if (replayRef.current) return;
     setHeatmapVisible(visible);
     if (visible) await refreshHeatmap();
   };
@@ -491,11 +550,11 @@ export default function App() {
   // 场景切换后旧热力图作废；开关开着则按新场景刷新。
   const heatmapSceneId = heatmapData?.scene_id;
   useEffect(() => {
-    if (heatmapVisible && sceneData?.scene_id
+    if (!replay && heatmapVisible && sceneData?.scene_id
       && heatmapSceneId !== sceneData.scene_id) {
       refreshHeatmap();
     }
-  }, [heatmapVisible, sceneData?.scene_id, heatmapSceneId, refreshHeatmap]);
+  }, [replay, heatmapVisible, sceneData?.scene_id, heatmapSceneId, refreshHeatmap]);
 
   const handleControlGimbal = async (terminalId, payload) => {
     try {
@@ -541,39 +600,41 @@ export default function App() {
   };
 
   const startReplay = useCallback(async (runId) => {
+    if (replayTransition.current) return;
+    replayTransition.current = true;
+    setReplayReadonly(true);
     try {
       const data = await api.getReplay(runId);
       if (!data.available) {
-        showBanner(`该记录无法回放：${(data.missing || []).join('；') || '无回放数据'}`, 'warn');
-        return;
+        return `该记录无法回放：${(data.missing || []).join('；') || '无回放数据'}`;
       }
-      setHistoryOpen(false);
-      // 先占位隔离实时遥测，避免加载回放场景期间实时帧把沙盘切回实时场景。
-      replayRef.current = { data, t: data.sim_start_s ?? 0, playing: false, speed: 1 };
-      if (data.scene !== currentSceneIdRef.current) {
-        await loadSceneJson(data.scene); // 仅前端展示场景，不切换实时仿真场景
-      }
-      setReplayReadonly(true);
+      // 地图及首帧就绪后再统一切换；加载失败时保留原有实时或历史状态。
+      const scene = await api.getScene(data.scene);
       const initial = { data, t: data.sim_start_s ?? 0, playing: false, speed: 1 };
+      if (scene.scene_id !== data.scene || !data.frames?.length) throw new Error('场景或首帧不完整');
+      pendingUiMsgRef.current = null;
+      replayRef.current = initial;
+      displayScene(scene);
+      setHistoryOpen(false);
+      setPickMode(false);
       setReplay(initial);
       pushReplaySnapshot(data, initial.t);
       showBanner(`历史回放（只读）：run ${String(runId).slice(0, 8)}…，不发控制命令`, 'warn');
     } catch (err) {
-      replayRef.current = null;
-      showBanner(`回放加载失败: ${err.message}`);
+      return `回放加载失败: ${err.message}`;
+    } finally {
+      replayTransition.current = false;
+      setReplayReadonly(Boolean(replayRef.current));
     }
-  }, [loadSceneJson, pushReplaySnapshot, showBanner]);
+  }, [displayScene, pushReplaySnapshot, showBanner]);
 
   const exitReplay = useCallback(async () => {
-    replayRef.current = null;
-    setReplay(null);
-    setReplayReadonly(false);
-    const liveScene = liveSceneIdRef.current;
-    if (liveScene && liveScene !== currentSceneIdRef.current) {
-      await loadSceneJson(liveScene).catch(() => {});
-    }
+    if (replayTransition.current || !replayRef.current) return;
+    replayTransition.current = true;
     try {
       const state = await api.getState();
+      assertLiveSnapshot(state);
+      displayScene(state.scene);
       liveTelemetryRef.current = {
         terminals: state.terminals, coopState: state.coop_state || null,
         alignment: state.pair_alignment ?? null,
@@ -584,16 +645,19 @@ export default function App() {
       for (const listener of telemetryListenersRef.current) {
         listener(liveTelemetryRef.current);
       }
-      setTelemetry(state.terminals);
-      setLinkState(state.link_state ?? state.pair_alignment ?? null);
-      setAutoMast(state.auto_mast ?? null);
-      setSimClock({ sim_time_s: state.sim_time_s ?? 0,
-        wall_time_s: state.wall_time_s ?? 0,
-        battery_profile: state.battery_profile ?? 'demo' });
+      commitUiState(state, JSON.stringify(state.obstacles || []));
+      appendEvents(state.recent_events || []);
+      setTelemetryOnline(false);
+      setWsConnected(false);
+      replayRef.current = null;
+      setReplay(null);
+      setReplayReadonly(false);
     } catch (err) {
-      showBanner(`退出回放后实时状态刷新失败: ${err.message}`);
+      showBanner(`实时状态刷新失败，仍保持只读回放，请重试退出：${err.message}`);
+    } finally {
+      replayTransition.current = false;
     }
-  }, [loadSceneJson, showBanner]);
+  }, [appendEvents, commitUiState, displayScene, showBanner]);
 
   // 回放播放时钟：按倍速推进仿真时间，帧快照同步沙盘/曲线/面板。
   useEffect(() => {
@@ -634,6 +698,8 @@ export default function App() {
 
   // 回放派生展示：车位/杆高/SNR/LoS/决策事件按仿真时间同步。
   const replaySnap = replay ? replaySnapshot(replay.data, replay.t) : null;
+  const overlays = sceneOverlays(replay, sceneData?.scene_id, obstacles,
+    heatmapData, autoMast?.position_selection, replaySnap?.frame);
   const replayLogs = replay
     ? (replay.data.decision_events || [])
       .filter((e) => e.sim_time_s != null && e.sim_time_s <= replay.t)
@@ -653,10 +719,11 @@ export default function App() {
     gradeFair: linkState?.grade_snr_fair_db,
   }), [autoMast, linkState]);
 
+  const readOnly = Boolean(replay) || !wsConnected || !sceneData;
   const [seriesSpeed, setSeriesSpeed] = useState(1);
-  const lab = useSeriesExperiment(seriesSpeed);
+  const lab = useSeriesExperiment(seriesSpeed, readOnly);
   const labActive = Boolean(lab.task);
-  const displayScene = lab.scene ?? sceneData;
+  const visibleScene = lab.scene ?? sceneData;
   const labFrame = useMemo(() => experimentFrame(lab.data, lab.index, lab.playing, telemetry),
     [lab.data, lab.index, lab.playing, telemetry]);
   const initialLabTerminal = useMemo(() => {
@@ -678,9 +745,10 @@ export default function App() {
     setActiveFloor(sceneData?.floors?.length > 1 && viewMode !== '2D' ? 'ALL' : 0);
   }
 
-  function handleDisplayedSceneSwitch(sceneId) {
+  async function handleDisplayedSceneSwitch(sceneId) {
+    if (sceneId !== sceneData?.scene_id && !await confirmChange('切换场景')) return;
     if (labActive) exitSeries();
-    if (sceneId !== sceneData?.scene_id) handleSceneSwitch(sceneId);
+    if (sceneId !== sceneData?.scene_id) await handleSceneSwitch(sceneId);
   }
 
   const displayTerminal = labFrame && !labFrame.terminals[selectedTerminal]
@@ -688,22 +756,37 @@ export default function App() {
     : selectedTerminal;
   return (
     <div className="app-shell">
-      <DeviceDialog onOpen={labActive ? lab.pause : undefined} onSave={labActive ? lab.refreshParameters : undefined} />
+      <DeviceDialog readOnly={readOnly} onOpen={labActive ? lab.pause : undefined}
+        onSave={labActive ? lab.refreshParameters : undefined} />
       {labActive && <SeriesDialogs lab={lab} />}
+      <dialog ref={changeDialog} className="change-dialog" aria-labelledby="change-title"
+        onClose={() => {
+          resolveChange.current?.(changeDialog.current.returnValue === 'confirm');
+          resolveChange.current = null;
+        }}>
+        <h2 id="change-title">确认{changeLabel}</h2>
+        <p>当前仍有任务，{changeLabel}会中断运行并清除现场状态。</p>
+        <form method="dialog">
+          <button value="cancel">保留当前任务</button>
+          <button className="btn-danger" disabled={readOnly} value="confirm">确认{changeLabel}</button>
+        </form>
+      </dialog>
       <TopBar
         scenes={scenes}
-        currentSceneId={displayScene?.scene_id}
-        seriesMenu={<SeriesMenu task={lab.task} onSelect={lab.choose} onExit={exitSeries} disabled={Boolean(replay)} />}
+        currentSceneId={visibleScene?.scene_id}
+        seriesMenu={<SeriesMenu task={lab.task} onSelect={lab.choose} onExit={exitSeries} disabled={readOnly} />}
         seriesActive={labActive}
         viewMode={viewMode}
         speedMultiplier={labActive ? seriesSpeed : speedMultiplier}
-        simClock={labActive ? { sim_time_s: lab.f?.time ?? 0 } : replay ? { ...simClock, sim_time_s: replay.t, replay: true } : simClock}
+        simClock={labActive ? { sim_time_s: lab.f?.time ?? 0 } : replay ? { sim_time_s: replay.t,
+          wall_time_s: replaySnap?.frame?.wall_time_s, replay: true } : simClock}
         onBatteryProfileChange={handleBatteryProfileChange}
         wsConnected={wsConnected}
+        lastFrame={lastFrame} readOnly={readOnly}
         onSceneSwitch={handleDisplayedSceneSwitch}
         onViewModeChange={handleViewModeChange}
         onSpeedChange={labActive ? setSeriesSpeed : handleSpeedChange}
-        onReset={labActive ? () => lab.jump(0) : handleReset}
+        onReset={labActive ? () => lab.jump(0) : async () => { if (await confirmChange('全局复位')) handleReset(); }}
       />
 
       <div className="main-workspace">
@@ -716,29 +799,29 @@ export default function App() {
         )}
 
         <SceneViewport
-          sceneData={displayScene}
+          sceneData={visibleScene}
           seriesActive={labActive}
           labData={lab.data}
           labFrame={labFrame}
           labPlaying={lab.playing}
           liveTelemetryRef={liveTelemetryRef}
           subscribeTelemetry={subscribeTelemetry}
-          obstacles={labActive ? [] : obstacles}
+          obstacles={labActive ? [] : overlays.obstacles}
           viewMode={viewMode}
           onViewModeChange={handleViewModeChange}
           activeFloor={activeFloor}
           selectedTerminal={displayTerminal}
           onSelectTerminal={setSelectedTerminal}
-          draftWaypoints={labActive ? [] : draftWaypoints}
-          pickMode={!labActive && pickMode}
+          draftWaypoints={labActive || replay ? [] : draftWaypoints}
+          pickMode={!readOnly && !labActive && pickMode}
           onExitPickMode={handleExitPickMode}
           focusRequest={focusRequest}
           onMapClick={handleMapClick}
           onFloorChange={setActiveFloor}
-          heatmapData={heatmapData}
-          heatmapVisible={!labActive && heatmapVisible}
-          candidatePoints={labActive ? null : autoMast?.position_selection?.top_candidates || null}
-          selectedCandidate={labActive ? null : autoMast?.position_selection?.selected || null}
+          heatmapData={overlays.heatmap}
+          heatmapVisible={!labActive && !replay && heatmapVisible}
+          candidatePoints={labActive ? null : overlays.candidates}
+          selectedCandidate={labActive ? null : overlays.selected}
         />
         {replay && (
           <ReplayBar
@@ -771,7 +854,8 @@ export default function App() {
         {labActive ? <SeriesTimeline lab={lab} /> : <SnrChart
           key={replay ? `replay-${replay.data.run_id}` : 'live'}
           subscribeTelemetry={subscribeTelemetry}
-          thresholds={chartThresholds}
+          disconnected={!wsConnected}
+          thresholds={replay ? recordedThresholds(replaySnap?.frame) : chartThresholds}
           markers={markers}
           selectedEventId={selectedEventId}
           onSelectEvent={setSelectedEventId}
@@ -782,36 +866,29 @@ export default function App() {
         </div>
 
         <ControlPanel
-          sceneData={displayScene}
+          sceneData={visibleScene}
           seriesPanel={labActive ? <SeriesPanel lab={lab} /> : null}
           onExitSeries={exitSeries}
-          replayActive={Boolean(replay)}
+          replayActive={Boolean(replay)} readOnly={readOnly} ensureExperimentScene={ensureExperimentScene}
           telemetry={labActive ? labFrame?.terminals : replaySnap ? replaySnap.terminals : telemetry}
-          coopState={coopState}
+          coopState={replay ? null : coopState}
           alignment={replaySnap ? replaySnap.linkState : linkState}
           alignmentMode={alignmentMode}
           logs={replayLogs || logs}
           selectedEventId={selectedEventId}
           onSelectEvent={setSelectedEventId}
           onToggleAlignment={handleAlignmentToggle}
-          collection={collection}
-          dualAlignDemo={dualAlignDemo}
-          linkCompare={linkCompare}
-          experiment={experiment}
+          collection={replay ? null : collection}
+          dualAlignDemo={replay ? null : dualAlignDemo}
+          linkCompare={replay ? null : linkCompare}
+          experiment={replay ? null : experiment}
           onExperimentUpdate={setExperiment}
           onLinkCompare={handleLinkCompare}
-          autoMast={replaySnap && replaySnap.autoMast
-            ? { ...autoMast, mode: replaySnap.autoMast.mode,
-                phase: replaySnap.autoMast.phase,
-                phase_label: replaySnap.autoMast.phase,
-                message: replaySnap.autoMast.message,
-                quality_margins: null, latest_episode: null,
-                position_selection: null }
-            : autoMast}
-          linkParamsStatus={linkParamsStatus}
+          autoMast={replay ? replaySnap?.autoMast ?? null : autoMast}
+          linkParamsStatus={replay ? null : linkParamsStatus}
           onAutoMastMode={handleAutoMastMode}
-          heatmapVisible={heatmapVisible}
-          heatmapData={heatmapData}
+          heatmapVisible={!replay && heatmapVisible}
+          heatmapData={overlays.heatmap}
           heatmapLoading={heatmapLoading}
           onToggleHeatmap={handleToggleHeatmap}
           onRefreshHeatmap={refreshHeatmap}
@@ -829,7 +906,7 @@ export default function App() {
             if (state.scene_id !== sceneData?.scene_id) await loadSceneJson(state.scene_id);
           }}
           onOpenHistory={labActive ? lab.records : () => setHistoryOpen(true)}
-          obstacles={obstacles}
+          obstacles={overlays.obstacles}
           selectedTerminal={displayTerminal}
           draftWaypoints={draftWaypoints}
           pickMode={pickMode}
@@ -856,7 +933,7 @@ export default function App() {
         />
       </div>
 
-      {!labActive && <LogDrawer logs={logs} onClear={handleClearLogs} />}
+      {!labActive && !replay && <LogDrawer logs={logs} onClear={handleClearLogs} />}
       {historyOpen && <RunHistory scenes={scenes} onClose={() => setHistoryOpen(false)} onReplay={startReplay} />}
     </div>
   );

@@ -4,7 +4,7 @@ import './devices.css'
 
 export const openDevice = (id) => window.dispatchEvent(new CustomEvent('vts-device', { detail: id }))
 const asText = (v) => (Array.isArray(v) ? v.join(', ') : String(v ?? ''))
-export function DeviceDialog({ onOpen, onSave }) {
+export function DeviceDialog({ readOnly, onOpen, onSave }) {
   const [id, select] = useState(null),
     [info, setInfo] = useState(null)
   const [values, set] = useState({}),
@@ -108,6 +108,7 @@ export function DeviceDialog({ onOpen, onSave }) {
   }
   async function save(e) {
     e.preventDefault()
+    if (readOnly) return
     lock(true)
     try {
       await api.saveDevice(id, values, revision.current)
@@ -120,6 +121,7 @@ export function DeviceDialog({ onOpen, onSave }) {
     }
   }
   async function probe() {
+    if (readOnly) return
     fail('')
     lock(true)
     try {
@@ -253,7 +255,7 @@ export function DeviceDialog({ onOpen, onSave }) {
                 }}
               />
               {['tx', 'rx', 'relay'].includes(id) && (
-                <button type="button" disabled={busy} onClick={probe}>
+                <button type="button" disabled={busy || readOnly} onClick={probe}>
                   读取 B210
                 </button>
               )}
@@ -272,7 +274,7 @@ export function DeviceDialog({ onOpen, onSave }) {
               >
                 清空手填
               </button>
-              <button className="btn-primary" disabled={busy}>
+              <button className="btn-primary" disabled={busy || readOnly}>
                 {busy ? '处理中…' : '保存该设备'}
               </button>
             </div>

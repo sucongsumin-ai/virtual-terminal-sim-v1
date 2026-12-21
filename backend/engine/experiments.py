@@ -180,7 +180,8 @@ class ExperimentRun:
         self.request = request
         self.experiment_id = experiment_id or uuid4().hex[:16]
         self.dir = Path(root) / self.experiment_id
-        self.dir.mkdir(parents=True, exist_ok=True)
+        if not resumed:
+            self.dir.mkdir(parents=True, exist_ok=True)
         self.phase = "RUNNING"
         self.message = "实验启动"
         self.results: Dict[str, Dict[str, Any]] = {}
@@ -234,8 +235,8 @@ class ExperimentRun:
             "sim_time_s": round(self.engine.sim_time_s, 3)})
 
     @classmethod
-    def load_for_resume(cls, engine, root: Path, experiment_id: str):
-        """从落盘 config+checkpoint+events 重建；已完成条件跳过不重跑。"""
+    def load_checkpoint(cls, engine, root: Path, experiment_id: str):
+        """只读重建；导出和续跑均先读取，禁止在此修改历史记录。"""
         exp_dir = Path(root) / experiment_id
         if not (exp_dir / "config.json").exists():
             raise ValueError(f"实验记录不存在：{experiment_id}")
@@ -261,20 +262,31 @@ class ExperimentRun:
         for e in events:
             if e.get("event") == "condition_started" and e.get("run_id"):
                 started[e["condition_id"]] = e["run_id"]
-        run.superseded = {}
-        for cid, rid in started.items():
-            if cid not in run.results and engine.history:
-                detail = engine.history.detail(rid)
-                if detail and detail["ended_at"] is None:
-                    engine.history.transition(rid, "CANCELLED",
-                                              "实验中断续跑：旧条件 run 关闭重跑")
-                    run.superseded[cid] = rid
-        run._event("experiment_resumed", completed=sorted(run.results),
-                   superseded=run.superseded, audit=run.resume_audit)
+        run._started = started
+        run.recorded_code_version = ckpt.get("code_version") or config.get("code_version")
         if len(run.results) == len(request.conditions):
             run.phase = "COMPLETED"
             run.message = "实验已完成（续跑核对：全部条件已有唯一最终结果）"
+        else:
+            run.phase = ckpt.get("phase") or "INTERRUPTED"
+            if run.active:
+                run.phase = "INTERRUPTED"
         return run
+
+    def prepare_resume(self):
+        """仅在续跑条件校验通过后关闭中断条件，记录真实的续跑事件。"""
+        self.superseded = {}
+        for cid, rid in self._started.items():
+            if cid not in self.results and self.engine.history:
+                detail = self.engine.history.detail(rid)
+                if detail and detail["ended_at"] is None:
+                    self.engine.history.transition(rid, "CANCELLED",
+                                                   "实验中断续跑：旧条件 run 关闭重跑")
+                    self.superseded[cid] = rid
+        self._event("experiment_resumed", completed=sorted(self.results),
+                    superseded=self.superseded, audit=self.resume_audit)
+        if self.phase != "COMPLETED":
+            self.phase = "RUNNING"
 
     # ---------- 编排 ----------
     @property
@@ -548,9 +560,13 @@ class ExperimentRun:
         }
 
     def export_json(self):
-        data = self.summary()
+        # 不能把全量样本或参数塞回高频遥测共用的摘要缓存。
+        data = self._build_summary()
         data["config"] = self.request.model_dump()
+        if hasattr(self, "recorded_code_version"):
+            data["code_version"] = self.recorded_code_version
         for row in data["conditions"]:
+            row["parameter_snapshot"] = self.results[row["condition_id"]].get("parameter_snapshot")
             if row.get("run_id"):
                 detail = self.engine.history.detail(row["run_id"],
                                                     include_samples=True)

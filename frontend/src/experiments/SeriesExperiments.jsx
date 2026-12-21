@@ -38,7 +38,7 @@ export function SeriesMenu({ task, onSelect, onExit, disabled }) {
     <div className="series-menu" ref={root}>
       <button
         type="button"
-        disabled={disabled}
+        disabled={disabled && !task}
         aria-expanded={open}
         aria-controls="series-task-list"
         title={task?.name || '选择系列任务'}
@@ -49,7 +49,7 @@ export function SeriesMenu({ task, onSelect, onExit, disabled }) {
       >
         {task?.id || '系列任务'} {open ? '▴' : '▾'}
       </button>
-      {open && !disabled && (
+      {open && (!disabled || task) && (
         <div id="series-task-list" className="series-menu-popover">
           {series.map((name) => (
             <section key={name}>
@@ -67,6 +67,7 @@ export function SeriesMenu({ task, onSelect, onExit, disabled }) {
                     <button
                       type="button"
                       className="series-task-item"
+                      disabled={disabled}
                       aria-current={task?.id === t.id || undefined}
                       key={t.id}
                       onClick={() => {
@@ -97,7 +98,7 @@ export function SeriesMenu({ task, onSelect, onExit, disabled }) {
   )
 }
 
-function Form({ task, config, selected, start }) {
+function Form({ task, config, selected, start, readOnly }) {
   const [c, set] = useState(config),
     [cols, pick] = useState(selected)
   const error = validate(task.id, c) || (!cols.length ? '请至少选择一个指标' : '')
@@ -105,7 +106,7 @@ function Form({ task, config, selected, start }) {
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        if (!error) start(c, cols)
+        if (!error && !readOnly) start(c, cols)
       }}
     >
       <div className="ec-grid">
@@ -160,7 +161,7 @@ function Form({ task, config, selected, start }) {
         >
           恢复默认
         </button>
-        <button disabled={!!error} className="btn-primary">
+        <button disabled={!!error || readOnly} className="btn-primary">
           开始实验
         </button>
       </footer>
@@ -353,7 +354,7 @@ async function make(
 ) {
   return { ...(await api.runExperiment(experimentRequest(task.id, config))), selected, source }
 }
-export function useSeriesExperiment(speed) {
+export function useSeriesExperiment(speed, readOnly) {
   const [task, setTask] = useState(null),
     [scene, setScene] = useState(null),
     [data, setData] = useState(null)
@@ -382,6 +383,8 @@ export function useSeriesExperiment(speed) {
     list(null)
   }
   async function choose(t, record, rerun = false) {
+    const historyRecord = record && !rerun
+    if (readOnly && !historyRecord) return
     const token = ++request.current
     setTask(t)
     setLoading(true)
@@ -396,7 +399,6 @@ export function useSeriesExperiment(speed) {
     msg('')
     show(false)
     try {
-      const historyRecord = record && !rerun
       const result = historyRecord
         ? record
         : await make(
@@ -529,6 +531,7 @@ export function useSeriesExperiment(speed) {
   }
   return {
     task,
+    readOnly,
     scene,
     data,
     loading,
@@ -606,7 +609,7 @@ export function SeriesTimeline({ lab }) {
 }
 
 export function SeriesPanel({ lab }) {
-  const { task, data, loading, message, replay, f, s, col, metric, index, custom, launch, showCustom } = lab
+  const { task, data, loading, readOnly, message, replay, f, s, col, metric, index, custom, launch, showCustom } = lab
   const input = useRef(null)
   return (
     <div className="ec series-panel panel-stack">
@@ -622,7 +625,7 @@ export function SeriesPanel({ lab }) {
         {message && <p role="alert">{message}</p>}
         {loading && <p role="status">正在计算实验并加载场景…</p>}
         <div className="series-actions">
-          <button className="btn-primary" disabled={loading} onClick={() => launch()}>
+          <button className="btn-primary" disabled={loading || readOnly} onClick={() => launch()}>
             一键演示
           </button>
           <button className={custom ? 'active' : ''} disabled={loading} onClick={showCustom}>
@@ -636,6 +639,7 @@ export function SeriesPanel({ lab }) {
             config={data?.config ?? setup(task.id).config}
             selected={data?.selected ?? task.metrics.map((_, i) => i)}
             start={launch}
+            readOnly={readOnly}
           />
         )}
         {data && (
@@ -744,7 +748,7 @@ export function SeriesPanel({ lab }) {
 }
 
 export function SeriesDialogs({ lab }) {
-  const { results, data, task, show, history, list, choose, records } = lab
+  const { results, data, task, show, history, list, choose, records, readOnly } = lab
   if (!results && !history) return null
   return (
     <div className="ec">
@@ -769,6 +773,7 @@ export function SeriesDialogs({ lab }) {
                 {['回放', '重新仿真'].map((n, j) => (
                   <button
                     key={n}
+                    disabled={j === 1 && readOnly}
                     onClick={async () => {
                       const row = await getRun(r.date)
                       if (row && find(r.id)) choose(find(r.id), row.data, j === 1)

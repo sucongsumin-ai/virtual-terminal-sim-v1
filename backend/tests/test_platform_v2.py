@@ -9,7 +9,7 @@ platform/v2 报文是否符合上位平台的官方契约，需要仓库外的�
 合同文件归上位平台（同门）所有，不在本仓库里，也绝不能伪造：不要凭空编一个
 假 schema 让测试通过——假合同通过比缺合同更糟，会把联调时才暴露的协议
 不一致藏起来。联调时把上位平台的 platform-v2-api 仓库放到本仓库的父目录
-（与 virtual-terminal-sim-v1 同级），测试即可运行。
+（与 virtual-terminal-sim-v1 同级），也可用 VTS_PLATFORM_V2_CONTRACTS 指向资源包的 contracts 目录。
 
 jsonschema 的作用：用官方 schema 校验每一条发出 / 收到的报文
 （register / measurement / command / authorization / result / ack），
@@ -23,6 +23,7 @@ jsonschema 的作用：用官方 schema 校验每一条发出 / 收到的报文
 from __future__ import annotations
 
 import json
+import os
 import sys
 from math import hypot
 from pathlib import Path
@@ -45,7 +46,10 @@ from backend.engine.simulator import SimulationEngine
 from backend.engine.terminal import VirtualTerminal
 from backend.models import CommandRequest, TaskState, TerminalType
 
-CONTRACTS_DIR = ROOT.parent / "platform-v2-api" / "contracts"
+CONTRACTS_DIR = Path(
+    os.environ.get("VTS_PLATFORM_V2_CONTRACTS")
+    or ROOT.parent / "platform-v2-api" / "contracts"
+)
 SCHEMA_PATH = CONTRACTS_DIR / "endpoint-v2.schema.json"
 EXAMPLES_PATH = CONTRACTS_DIR / "endpoint-v2.examples.json"
 # 缺失的合同文件清单（只在联调环境才有，见模块 docstring；不要伪造）。
@@ -65,7 +69,7 @@ def contract_skip_message() -> str:
         "原因：缺少上位平台的合同文件（仓库外，归上位平台所有，不可伪造）：",
         *(f"  - 缺失：{path}" for path in MISSING_CONTRACT_FILES),
         "做法：联调时把上位平台的 platform-v2-api 仓库放到本仓库的父目录",
-        f"      （即 {ROOT.parent / 'platform-v2-api'}），再跑本测试。",
+        f"      （即 {ROOT.parent / 'platform-v2-api'}），或设置 VTS_PLATFORM_V2_CONTRACTS 后再测试。",
     ]
     return "\n".join(lines)
 

@@ -42,6 +42,7 @@ from typing import Any, Dict, Optional
 from backend.engine.antenna_alignment import PAIR_IDS, pair_metrics
 from backend.engine.link_model import link_metrics_for_pair
 from backend.engine.position_selection import evaluate_candidates
+from backend.engine.pathfinder import path_intersects_obstacles
 from backend.models import TaskState, TaskType
 
 ADAPTIVE_ID = PAIR_IDS[0]   # ugv_01：双车对齐主车，链路指标挂 ugv_01 节点
@@ -722,6 +723,10 @@ class AutoMastController:
         """升杆验证失败 → 实时计算候选；无解保持停车报告，有解展示后移动。"""
         engine, term, cfg, ep = self.engine, self._term, self.config, self._current
         self._selection_resume_state = term._paused_from_state
+        # 选点续行目前只支持普通航点；不可异地驻留或把返航当成未完成航点。
+        if self._selection_resume_state != TaskState.MOVING:
+            self._fail(f"{verify_fail_reason}，非航点行驶阶段不换位，保持停车", metrics)
+            return
         return_goal = None
         if term.current_wp_idx < len(term.waypoints):
             wp = term.waypoints[term.current_wp_idx]
@@ -818,6 +823,12 @@ class AutoMastController:
         self._phase_s += dt
         if term.lift_height <= 0.81:
             ps = ep["position_selection"]
+            # 展示候选及降杆期间可能新增临时障碍物，发车前重新验证。
+            if path_intersects_obstacles(self.engine.current_scene, self._selection_path,
+                                         self.engine.dynamic_obstacles):
+                ps["status"] = "failed"
+                self._fail("选点路线已被临时障碍物阻断，保持停车", metrics)
+                return
             ps["status"] = "moving"
             ps["move_started_sim_time_s"] = round(self.engine.sim_time_s, 2)
             self._selection_move_start_distance_m = \
@@ -846,7 +857,7 @@ class AutoMastController:
         term, cfg, ep = self._term, self.config, self._current
         self._phase_s += dt
         if term.detour_arrived:
-            term.detour_arrived = False
+            # 保留到达标记，直至重规划成功或人工中止；复测期间路径为空。
             ps = ep["position_selection"]
             ps["status"] = "verifying"
             ps["arrived_sim_time_s"] = round(self.engine.sim_time_s, 2)
@@ -881,8 +892,17 @@ class AutoMastController:
         ps = ep["position_selection"]
         self._phase_s += dt
         # 高杆复测段升杆期间不计验证超时（升杆约 7 s > 验证窗口 5 s）。
-        raising = (ps["retest_stage"] == "high"
-                   and term.lift_height < cfg.target_mast_m - 0.01)
+        if ps["retest_stage"] == "high" and not ps.get("mast_at_target"):
+            if term.lift_height < cfg.target_mast_m - 0.01:
+                self.message = (f"选点复测升杆中：当前 {term.lift_height:.2f} / "
+                                f"目标 {cfg.target_mast_m:.2f} m")
+                if self._phase_s >= cfg.raise_timeout_s:
+                    ps["status"] = "failed"
+                    self._fail("选点位置升杆超时，无法确认恢复，保持停车", metrics)
+                return
+            ps["mast_at_target"] = True
+            self._phase_s = 0.0
+            self._recovery_s = 0.0
         if metrics["align_ok"] and metrics["snr_db"] > cfg.recovery_snr_db:
             self._recovery_s += dt
             self.message = (f"选点复测（{'低杆' if ps['retest_stage'] == 'low' else '高杆'}）："
@@ -892,19 +912,13 @@ class AutoMastController:
                 self._recover_after_position(metrics)
             return
         if not metrics["align_ok"]:
+            self._recovery_s = 0.0
             self.message = "选点复测：云台对准中"
             if self._phase_s >= cfg.verify_timeout_s + cfg.align_timeout_s:
                 ps["status"] = "failed"
                 self._fail("选点位置云台长时间未对准，无法确认恢复，保持停车", metrics)
             return
         self._recovery_s = 0.0
-        if raising:
-            self.message = (f"选点复测升杆中：当前 {term.lift_height:.2f} / "
-                            f"目标 {cfg.target_mast_m:.2f} m")
-            if self._phase_s >= cfg.raise_timeout_s + cfg.verify_timeout_s:
-                ps["status"] = "failed"
-                self._fail("选点位置升杆超时，无法确认恢复，保持停车", metrics)
-            return
         stage_label = "低杆" if ps["retest_stage"] == "low" else "高杆"
         self.message = (f"选点复测（{stage_label}）：SNR {metrics['snr_db']:.1f} dB "
                         f"仍未高于恢复门限 {cfg.recovery_snr_db:.0f} dB")
@@ -945,13 +959,8 @@ class AutoMastController:
         term.allow_high_mast_travel = bool(term.lift_height > 0.9)
         resumed = False
         if self._auto_paused and term.task_id == ep["task_id"]:
-            if self._selection_resume_state == TaskState.DWELLING:
-                term._paused_from_state = TaskState.DWELLING
-                term.resume()
-                resumed = term.state == TaskState.DWELLING
-            else:
-                resumed = term.resume_to_current_waypoint(
-                    self.engine.current_scene, self.engine.dynamic_obstacles)
+            resumed = term.resume_to_current_waypoint(
+                self.engine.current_scene, self.engine.dynamic_obstacles)
         self._auto_paused = False
         self._selection_path = None
         sel = ps["selected"]

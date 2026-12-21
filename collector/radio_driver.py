@@ -149,14 +149,13 @@ class MockRadioDriver(RadioDriver):
                       gimbal_b: Optional[Dict[str, float]] = None,
                       los_status: str = "LoS",
                       wall_count: int = 0) -> Dict[str, Any]:
-        dist, bearing, elev = bearing_and_elevation(pose_a, mast_a_m, pose_b, mast_b_m)
-        err_a = angle_error_deg(gimbal_a.get("yaw_deg", 0.0), bearing)
-        # 对端默认已对准（误差取 0 的占位）；双车模式由调用方传入实测云台角。
-        if gimbal_b is None:
-            err_b = 0.0
-        else:
-            back_bearing = (bearing + 180.0) % 360.0 - 180.0
-            err_b = angle_error_deg(gimbal_b.get("yaw_deg", 0.0), back_bearing)
+        dist, bearing, _ = bearing_and_elevation(pose_a, mast_a_m, pose_b, mast_b_m)
+        # 采集替身只按方位误差计损耗，俯仰仍用于对准控制。底盘 yaw 和云台
+        # 体坐标 yaw_deg 均为度；先转到世界系，再取最短角差。旧 XY 输入按朝东。
+        err_a = angle_error_deg(pose_a.get("yaw", 0.0) + gimbal_a["yaw_deg"], bearing)
+        # 单车固定锚点沿用对准假设；双车采样缺失由状态机处理，不降级成锚点。
+        err_b = 0.0 if gimbal_b is None else angle_error_deg(
+            pose_b.get("yaw", 0.0) + gimbal_b["yaw_deg"], bearing + 180.0)
         link = compute_link_values(dist, err_a, err_b, los_status, wall_count=wall_count)
         link.update({
             "distance_3d_m": round(dist, 3),
@@ -164,6 +163,8 @@ class MockRadioDriver(RadioDriver):
             "blocked_walls": wall_count,
             "angle_error_a_deg": round(err_a, 2),
             "angle_error_b_deg": round(err_b, 2),
+            "angle_error_model": "world_yaw_only",
+            "alignment_b_source": "assumed_aligned" if gimbal_b is None else "peer_telemetry",
             "synthetic": True,
             "source": "simulated_link_model",
         })

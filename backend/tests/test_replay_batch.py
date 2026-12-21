@@ -282,3 +282,32 @@ def test_old_record_version_unknown_not_substituted(tmp_path, monkeypatch):
     assert any("记录版本未知（旧记录）" in m for m in replay["missing"])
     assert history.detail("legacy-run")["recorded_code_version"] is None
     history.close()
+
+
+def test_compare_preserves_sources_and_rejects_missing_samples(tmp_path):
+    from backend.batch_experiments import main
+    from contextlib import closing
+    cfg = {"seed": 42, "jobs": [{"template": "height", "values": [0.8],
+                                "dwell_s": .5}] * 2}
+    a, b = tmp_path / "a", tmp_path / "b"
+    BatchRunner(a, cfg).run()
+    summary = BatchRunner(b, cfg).run()
+    db_file = a / "vts-runs.sqlite3"
+    with closing(sqlite3.connect(db_file)) as db:
+        db.execute("UPDATE runs SET status='RUNNING',ended_at=NULL WHERE run_id="
+                   "(SELECT run_id FROM runs LIMIT 1)")
+        db.commit()
+    before = db_file.read_bytes()
+    assert main(["--compare", str(a), str(b)]) == 0
+    report = json.loads((b / "compare.json").read_text())
+    assert len(report["conditions"]) == 2
+    assert not report["comparable"] and report["max_trajectory_snr_err_db"] is None
+    assert db_file.read_bytes() == before
+    with closing(sqlite3.connect(b / "vts-runs.sqlite3")) as db:
+        db.execute("DELETE FROM samples WHERE run_id=?", (summary["conditions"][0]["run_id"],))
+        db.commit()
+    assert compare_batches(b, b)["max_trajectory_pose_err_m"] is None
+    # 不得在缺库目录创建新库。
+    (b / "vts-runs.sqlite3").rename(b / "original.sqlite3")
+    assert not compare_batches(b, b)["comparable"]
+    assert not (b / "vts-runs.sqlite3").exists()

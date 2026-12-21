@@ -27,6 +27,9 @@ import io
 import json
 import os
 import random
+import sqlite3
+import math
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -103,9 +106,9 @@ class BatchRunner:
 
     def _open_engine(self, scene_id: str) -> SimulationEngine:
         engine = SimulationEngine()
-        engine.history = RunHistory(self.workdir / "vts-runs.sqlite3")
-        engine.experiment_dir = self.workdir / "experiments"
         engine.switch_scene(scene_id)
+        engine.experiment_dir = self.workdir / "experiments"
+        engine.history = RunHistory(self.workdir / "vts-runs.sqlite3")
         return engine
 
     def run(self, interrupt_after_conditions: Optional[int] = None,
@@ -125,9 +128,10 @@ class BatchRunner:
                 job_state.update(status="FAILED", error=f"配置错误：{exc}")
                 self._save_state()
                 continue
-            engine = self._open_engine(request.scene_id)
-            self.engine = engine
+            engine = None
             try:
+                engine = self._open_engine(request.scene_id)
+                self.engine = engine
                 if job_state.get("experiment_id"):
                     snap = engine.resume_experiment(job_state["experiment_id"])
                 else:
@@ -179,7 +183,8 @@ class BatchRunner:
                 # 仅释放 DB 句柄；中断条件 run 保持未结束，续跑重开
                 # RunHistory 时标 FAILED 并重跑（与进程被 kill 后重启同口径）。
                 try:
-                    engine.history.close()
+                    if engine is not None:
+                        engine.history.close()
                 except Exception:
                     pass
                 self.engine = None
@@ -239,13 +244,48 @@ class BatchRunner:
 
 
 def _load_run_samples(workdir: Path, run_id: str):
-    history = RunHistory(workdir / "vts-runs.sqlite3")
-    try:
-        detail = history.detail(run_id, include_samples=True)
-        replay = history.replay(run_id)
-        return detail, replay
-    finally:
-        history.close()
+    # 不创建 RunHistory：它的启动恢复逻辑会写库并终止未结束的运行。
+    uri = (workdir / "vts-runs.sqlite3").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        row = db.execute("SELECT parameter_snapshot, status FROM runs WHERE run_id=?",
+                         (run_id,)).fetchone()
+        if row is None or row[1] != "COMPLETED":
+            raise ValueError("运行不存在或未完成")
+        snapshot = json.loads(row[0] or "{}")
+        samples = [json.loads(r[0]) for r in db.execute(
+            "SELECT payload FROM samples WHERE run_id=? ORDER BY id", (run_id,))]
+        events = [(kind, ts) for kind, ts in db.execute(
+            "SELECT event_type,sim_time_s FROM events WHERE run_id=? ORDER BY id",
+            (run_id,)) if kind]
+        return samples, events, snapshot.get("sha256")
+
+
+def _indexed_conditions(summary):
+    # experiment_id 是本次运行的 UUID，只用它关联本地 job 下标，不能跨批次直接比较。
+    jobs = {j["experiment_id"]: j["index"] for j in summary["jobs"]
+            if j.get("experiment_id")}
+    rows = {}
+    for row in summary["conditions"]:
+        key = (jobs.get(row.get("experiment_id"), -1), row["template"],
+               row.get("condition_id") or "")
+        if key in rows:
+            raise ValueError(f"汇总中存在重复条件，无法一一配对：{key}")
+        rows[key] = row
+    return rows
+
+
+def _sample_vectors(samples):
+    for sample in samples:
+        pose = []
+        for tid in ("ugv_01", "ugv_02"):
+            pose.extend(sample[tid]["pose"][axis] for axis in ("x", "y", "z"))
+            pose.append(sample[tid]["lift_height"])
+        ts, snr = sample["elapsed_sim_s"], sample["snr_db"]
+        if not all(math.isfinite(v) for v in [ts, snr, *pose]):
+            raise ValueError("样本存在无效数值")
+        yield ts, pose, snr
 
 
 def compare_batches(dir_a: Path, dir_b: Path) -> Dict[str, Any]:
@@ -253,10 +293,8 @@ def compare_batches(dir_a: Path, dir_b: Path) -> Dict[str, Any]:
     dir_a, dir_b = Path(dir_a), Path(dir_b)
     sum_a = json.loads((dir_a / "batch_summary.json").read_text("utf-8"))
     sum_b = json.loads((dir_b / "batch_summary.json").read_text("utf-8"))
-    rows_a = {(r["template"], r["condition_id"]): r
-              for r in sum_a["conditions"] if r.get("condition_id")}
-    rows_b = {(r["template"], r["condition_id"]): r
-              for r in sum_b["conditions"] if r.get("condition_id")}
+    rows_a, rows_b = _indexed_conditions(sum_a), _indexed_conditions(sum_b)
+    config_equal = sum_a.get("config") == sum_b.get("config")
     metric_keys = ("avg_snr_db", "min_snr_db", "los_ratio", "low_quality_s",
                    "stopped_s", "duration_sim_s", "avg_path_loss_db",
                    "sample_count")
@@ -264,68 +302,73 @@ def compare_batches(dir_a: Path, dir_b: Path) -> Dict[str, Any]:
     max_pose_err = max_snr_err = 0.0
     for key in sorted(set(rows_a) | set(rows_b)):
         a, b = rows_a.get(key), rows_b.get(key)
-        entry: Dict[str, Any] = {"template": key[0], "condition_id": key[1],
-                                 "present_a": a is not None,
-                                 "present_b": b is not None}
-        if a and b:
-            entry["status_a"], entry["status_b"] = a["status"], b["status"]
-            entry["metric_deltas"] = {
-                k: (None if a.get(k) is None or b.get(k) is None
-                    else round(abs(a[k] - b[k]), 6)) for k in metric_keys}
-            if a.get("run_id") and b.get("run_id"):
-                det_a, rep_a = _load_run_samples(dir_a, a["run_id"])
-                det_b, rep_b = _load_run_samples(dir_b, b["run_id"])
-                sa = (det_a or {}).get("samples") or []
-                sb = (det_b or {}).get("samples") or []
-                entry["samples_a"], entry["samples_b"] = len(sa), len(sb)
-                pose_err = snr_err = 0.0
-                for x, y in zip(sa, sb):
-                    for tid in ("ugv_01", "ugv_02"):
-                        for axis in ("x", "y", "z"):
-                            pose_err = max(pose_err, abs(
-                                x[tid]["pose"][axis] - y[tid]["pose"][axis]))
-                        pose_err = max(pose_err, abs(
-                            x[tid]["lift_height"] - y[tid]["lift_height"]))
-                    if x.get("snr_db") is not None and y.get("snr_db") is not None:
-                        snr_err = max(snr_err, abs(x["snr_db"] - y["snr_db"]))
-                entry["trajectory_max_pose_err_m"] = round(pose_err, 6)
-                entry["trajectory_max_snr_err_db"] = round(snr_err, 6)
-                max_pose_err = max(max_pose_err, pose_err)
-                max_snr_err = max(max_snr_err, snr_err)
-                ev_a = [(e["event_type"], e["sim_time_s"])
-                        for e in (rep_a or {}).get("decision_events", [])]
-                ev_b = [(e["event_type"], e["sim_time_s"])
-                        for e in (rep_b or {}).get("decision_events", [])]
-                # 事件仿真时间为引擎绝对时间，两次独立运行起点相同才可比；
-                # 类型序列为硬对比，时间差单列。
-                entry["decision_event_types_a"] = [t for t, _ in ev_a]
-                entry["decision_event_types_b"] = [t for t, _ in ev_b]
-                entry["decision_event_types_equal"] = (
-                    entry["decision_event_types_a"]
-                    == entry["decision_event_types_b"])
-                entry["decision_event_time_deltas_s"] = [
-                    round(abs(x[1] - y[1]), 3)
-                    for x, y in zip(ev_a, ev_b)
-                    if x[1] is not None and y[1] is not None]
+        entry: Dict[str, Any] = {
+            "job_index": key[0], "template": key[1], "condition_id": key[2],
+            "present_a": a is not None, "present_b": b is not None,
+            "comparable": False, "trajectory_max_pose_err_m": None,
+            "trajectory_max_snr_err_db": None,
+        }
         conditions.append(entry)
+        if not a or not b or key[0] < 0 or not key[2]:
+            entry["reason"] = "条件或 job 索引缺失"
+            continue
+        entry["status_a"], entry["status_b"] = a["status"], b["status"]
+        entry["metric_deltas"] = {
+            k: (None if a.get(k) is None or b.get(k) is None
+                else round(abs(a[k] - b[k]), 6)) for k in metric_keys}
+        try:
+            if not config_equal or sum_a.get("seed") != sum_b.get("seed"):
+                raise ValueError("批次配置或种子不同")
+            if any(r["status"] != "COMPLETED" or not r.get("run_id") for r in (a, b)):
+                raise ValueError("条件失败或缺少运行记录")
+            sa, ev_a, hash_a = _load_run_samples(dir_a, a["run_id"])
+            sb, ev_b, hash_b = _load_run_samples(dir_b, b["run_id"])
+            entry["samples_a"], entry["samples_b"] = len(sa), len(sb)
+            if not hash_a or hash_a == "unknown" or hash_a != hash_b:
+                raise ValueError("参数快照指纹缺失或不同")
+            if (not sa or len(sa) != len(sb) or len(sa) != a.get("sample_count")
+                    or len(sb) != b.get("sample_count")):
+                raise ValueError("样本缺失、长度不一致或与汇总不符")
+            pose_err = snr_err = 0.0
+            for (ta, pa, va), (tb, pb, vb) in zip(_sample_vectors(sa), _sample_vectors(sb)):
+                if ta != tb:
+                    raise ValueError("采样仿真时间不一致")
+                pose_err = max(pose_err, *(abs(x - y) for x, y in zip(pa, pb)))
+                snr_err = max(snr_err, abs(va - vb))
+            entry["decision_event_types_a"] = [t for t, _ in ev_a]
+            entry["decision_event_types_b"] = [t for t, _ in ev_b]
+            entry["decision_event_types_equal"] = (
+                entry["decision_event_types_a"] == entry["decision_event_types_b"])
+            entry["decision_event_time_deltas_s"] = (
+                [round(abs(x[1] - y[1]), 3) if None not in (x[1], y[1]) else None
+                 for x, y in zip(ev_a, ev_b)] if entry["decision_event_types_equal"] else None)
+        except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as exc:
+            entry["reason"] = str(exc)
+            continue
+        entry["comparable"] = True
+        entry["trajectory_max_pose_err_m"] = round(pose_err, 6)
+        entry["trajectory_max_snr_err_db"] = round(snr_err, 6)
+        max_pose_err = max(max_pose_err, pose_err)
+        max_snr_err = max(max_snr_err, snr_err)
+    comparable = bool(conditions) and all(c["comparable"] for c in conditions)
     return {
         "dir_a": str(dir_a), "dir_b": str(dir_b),
         "seed_a": sum_a.get("seed"), "seed_b": sum_b.get("seed"),
         "code_version_a": sum_a.get("code_version"),
         "code_version_b": sum_b.get("code_version"),
-        "config_equal": sum_a.get("config") == sum_b.get("config"),
+        "config_equal": config_equal, "comparable": comparable,
         "conditions": conditions,
-        "max_trajectory_pose_err_m": round(max_pose_err, 6),
-        "max_trajectory_snr_err_db": round(max_snr_err, 6),
+        "max_trajectory_pose_err_m": round(max_pose_err, 6) if comparable else None,
+        "max_trajectory_snr_err_db": round(max_snr_err, 6) if comparable else None,
         "exclusions": [
             "run_id / experiment_id（每次运行新生成 UUID，不参与对比）",
             "墙钟时间 started_at/ended_at/timestamp（真实流逝，不可复现）",
             "参数快照中的文件指纹相同才可比，生成时间不比",
-            "回放帧 wall_time_s（墙钟）不比，sim_time_s 轨迹参与对比",
+            "逐采集样本按 elapsed_sim_s 对齐，非全程回放帧；事件时间差单列",
             "当前四模板模型无随机项：种子已记录并播种，但无随机源消费它；"
             "一致性来自确定性模型，不宣称随机复现",
         ],
-        "note": "误差为两次独立运行逐样本最大绝对差；0 表示逐样本一致",
+        "note": "位姿坐标、杆高和 SNR 比较采集样本最大绝对差（保留六位小数）；不完整或不可比时为 null",
     }
 
 
@@ -336,7 +379,7 @@ def main(argv=None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dwell-s", type=float, default=3.0)
     parser.add_argument("--sample-hz", type=float, default=5.0)
-    parser.add_argument("--workdir", required=True)
+    parser.add_argument("--workdir")
     parser.add_argument("--resume", action="store_true", help="同 workdir 续跑")
     parser.add_argument("--interrupt-after-conditions", type=int, default=None,
                         help="完成 N 条件后模拟强制中断（退出码 3，不收尾）")
@@ -350,10 +393,12 @@ def main(argv=None) -> int:
         out = Path(args.compare[1]) / "compare.json"
         _atomic_json(out, result)
         print(json.dumps({k: result[k] for k in (
-            "config_equal", "seed_a", "seed_b", "max_trajectory_pose_err_m",
+            "comparable", "config_equal", "seed_a", "seed_b", "max_trajectory_pose_err_m",
             "max_trajectory_snr_err_db")}, ensure_ascii=False))
         print(f"对比报告：{out}")
         return 0
+    if not args.workdir:
+        parser.error("运行与续跑需指定 --workdir")
     if args.resume:
         runner = BatchRunner(Path(args.workdir))
     else:

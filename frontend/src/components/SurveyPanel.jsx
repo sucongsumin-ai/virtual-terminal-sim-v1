@@ -18,7 +18,7 @@ function Layout({ scene, result }) {
   </svg>;
 }
 
-export default function SurveyPanel({ scene, replay }) {
+export default function SurveyPanel({ scene, readOnly }) {
   const spec = scene.survey;
   const { kind } = spec;
   const [form, setForm] = useState({ tx: spec.tx, rx: spec.rx, tx_height: 1.2, rx_height: 1.2,
@@ -64,7 +64,7 @@ export default function SurveyPanel({ scene, replay }) {
     <section className="step-block">
       <div className="step-head">{scene.name}</div>
       <small>{spec.hint}</small>
-      <fieldset disabled={pending || replay}>
+      <fieldset disabled={pending || readOnly}>
         {endpoint('tx','发射端（蓝）')}{endpoint('rx','接收端（绿）')}
         <div className="collection-grid">
           {field('tx_height','发射高度 (m)',.2,3.5)}

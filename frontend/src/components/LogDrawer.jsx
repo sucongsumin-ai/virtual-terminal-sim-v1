@@ -48,15 +48,14 @@ const LogDrawer = React.memo(function LogDrawer({ logs, onClear }) {
 
   return (
     <section className={`log-drawer ${expanded ? 'expanded' : 'collapsed'}`}>
-      <div className="log-header" onClick={() => setExpanded((v) => !v)}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <strong>{expanded ? '▼' : '▲'} 调试日志</strong>
-          <span style={{ color: '#94a3b8' }}>指令 / 状态机 / 告警（仿真时间，最多 200 条）</span>
-        </div>
-        <div className="log-header-actions" onClick={(e) => e.stopPropagation()}>
+      <div className="log-header">
+        <button className="log-toggle" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
+          <span aria-hidden="true">{expanded ? '▼' : '▲'}</span> 调试日志（{logs.length}）
+        </button>
+        {expanded && <div className="log-header-actions">
           {['ALL', 'API_IN', 'STATE_CHANGE', 'ALERT', 'SCENE'].map((cat) => (
             <button
-              key={cat}
+              key={cat} aria-pressed={filter === cat}
               className={filter === cat ? 'active' : ''}
               onClick={() => setFilter(cat)}
             >
@@ -64,7 +63,7 @@ const LogDrawer = React.memo(function LogDrawer({ logs, onClear }) {
             </button>
           ))}
           <button onClick={onClear}>清空</button>
-        </div>
+        </div>}
       </div>
 
       {expanded && (

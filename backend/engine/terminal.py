@@ -510,8 +510,11 @@ class VirtualTerminal:
                     scene, (self.pose.x, self.pose.y, self.floor_idx),
                     (wp.x, wp.y, wp.floor_idx or 0), obstacles)
                 self._follow_path(path)
-            except TerrainUnreachableError:
+            except TerrainUnreachableError as exc:
                 self.path, self.path_idx = [], 0
+                self._paused_from_state = None
+                self.trigger_error("TRAFFIC_BLOCKED", f"原航点重规划失败：{exc}")
+                return True
         if self.state in (TaskState.MOVING, TaskState.RETURNING):
             self._paused_from_state = resume_state or TaskState.MOVING
             self._set_state(TaskState.PAUSED, "选点移动已中止，保持暂停")

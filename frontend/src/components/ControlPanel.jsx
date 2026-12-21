@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
+import { sceneTasks } from '../panelState';
 import { STATE_LABELS, TERMINALS } from '../terminals';
 import { CollectionPanel, RUN_STATES } from './CollectionPanel';
 import DecisionTimeline from './DecisionTimeline';
@@ -79,6 +80,8 @@ export default function ControlPanel({
   seriesPanel = null,
   onExitSeries,
   replayActive = false,
+  readOnly = replayActive,
+  ensureExperimentScene,
   sceneData,
   telemetry,
   coopState,
@@ -134,7 +137,12 @@ export default function ControlPanel({
 }) {
   const isUgv = TERMINALS[selectedTerminal].isUgv;
   // alignment prop 现为 link_state（任何模式都有指标）；对齐开关状态看 alignmentMode。
-  const pairAuto = alignmentMode === 'ugv_pair_auto';
+  const margins = autoMast?.quality_margins;
+  const config = autoMast?.config;
+  const grid = heatmapVisible ? heatmapData : null;
+  const selection = autoMast?.position_selection;
+  const point = selection?.selected;
+  const pairAuto = !replayActive && alignmentMode === 'ugv_pair_auto';
   const gimbalLocked = pairAuto || (autoMast && autoMast.mode !== 'off');
   const collecting = collection && !['COMPLETED', 'CANCELLED', 'FAILED'].includes(collection.phase);
   const demoActive = ['DEPLOYING', 'MOVING', 'HOLDING'].includes(dualAlignDemo?.phase);
@@ -163,6 +171,7 @@ export default function ControlPanel({
   const [manualPitch, setManualPitch] = useState(0);
   const [manualLift, setManualLift] = useState(0.8);
   const [alignmentPending, setAlignmentPending] = useState(false);
+  const [templatePending, setTemplatePending] = useState(false);
   const [demoPending, setDemoPending] = useState(false);
   const [autoMastPending, setAutoMastPending] = useState(false);
 
@@ -340,111 +349,25 @@ export default function ControlPanel({
     });
   };
 
-  // Build scene-specific 1-click boss-demo cards
-  const getDemoCards = () => {
-    const sid = sceneData?.scene_id;
-    const tpls = sceneData?.templates || [];
-    const templateCard = (key, title, desc, id) => {
-      const template = tpls.find((item) => item.template_id === id);
-      return { key, title, desc, executor: template?.terminal_id, disabled: !template,
-        onClick: () => onRunTemplate(template) };
-    };
-
-    if (sid === 'stairwell_2f') {
-      return [
-        {
-          key: 'relay',
-          title: '跨楼接力',
-          group: 'coop',
-          desc: '楼梯口升杆，机器狗上楼巡检',
-          onClick: runRelayDemo,
-        },
-        templateCard('dog_climb', '机器狗爬楼', '沿折返楼梯巡检二层', 'stair_dog_climb'),
-        templateCard('ugv_1f', '走廊升杆', '在一层走廊停驻作业', 'stair_ugv_1f_guard'),
-        {
-          key: 'reject_2f',
-          title: '楼层禁行测试',
-          desc: '验证无人车拒绝楼上目标',
-          executor: 'ugv_01',
-          onClick: runUgvRejectDemo,
-        },
-      ];
-    }
-
-    if (sid === 'campus_mixed') {
-      return [
-        {
-          key: 'escort',
-          title: '车狗定距跟随',
-          group: 'coop',
-          desc: '机器狗领航，无人车定距跟随并对准',
-          onClick: runEscortDemo,
-        },
-        {
-          key: 'relay',
-          title: '草坪接力',
-          group: 'coop',
-          desc: '跨草坪探查盲区并返航',
-          onClick: runRelayDemo,
-        },
-        templateCard('ugv_loop', '园区循环巡检', '沿硬化环道巡检两圈', 'campus_ugv_loop'),
-        {
-          key: 'reject_grass',
-          title: '草坪禁行测试',
-          desc: '验证无人车拒绝草坪目标',
-          executor: 'ugv_01',
-          onClick: runUgvRejectDemo,
-        },
-      ];
-    }
-
-    if (sid === 'hybrid_building') {
-      return [
-        {
-          key: 'relay',
-          title: '台阶接力',
-          group: 'coop',
-          desc: '无人车中继，机器狗探查广场',
-          onClick: runRelayDemo,
-        },
-        templateCard('ugv_ramp', '坡道升杆', '沿无障碍坡道出楼并升杆', 'hybrid_ugv_ramp'),
-        templateCard('dog_stairs', '穿越至旗台', '下台阶并穿过绿化带', 'hybrid_dog_stairs'),
-        templateCard('dog_posture', '广场姿态演示', '依次切换姿态并返航', 'hybrid_dog_posture'),
-      ];
-    }
-
-    if (sid !== 'corridor_lab') {
-      return tpls.map(t => templateCard(t.template_id, t.name, t.waypoints.map(p => p.name).join(' → '), t.template_id));
-    }
-    // Default: corridor_lab
-    return [
-      {
-        key: 'escort',
-        title: '车狗定距跟随',
-        group: 'coop',
-        desc: '机器狗领航，无人车定距跟随并对准',
-        onClick: runEscortDemo,
-      },
-      templateCard('ugv_dwell', '多点升杆巡检', '沿走廊逐点停驻升杆', 'corridor_ugv_dwell'),
-      templateCard('dog_avoid', '窄道绕障巡检', '绕障进入设备间', 'corridor_dog_avoid'),
-      {
-        key: 'reject_narrow',
-        title: '窄道禁行测试',
-        desc: '验证无人车拒绝窄间目标',
-        executor: 'ugv_01',
-        onClick: runUgvRejectDemo,
-      },
-    ];
+  const sid = sceneData?.scene_id;
+  const cards = activeTab === 'demo' ? sceneTasks(sceneData) : [];
+  const followAvailable = ['corridor_lab', 'campus_mixed'].includes(sid);
+  const relay = { stairwell_2f: '跨楼接力', campus_mixed: '草坪接力', hybrid_building: '台阶接力' }[sid];
+  const reject = { stairwell_2f: '楼层禁行', campus_mixed: '草坪禁行', corridor_lab: '窄道禁行' }[sid];
+  const pairUnavailable = pairReserved || coopState?.active || (autoMast && autoMast.mode !== 'off')
+    || ['ugv_01', 'ugv_02'].some(id => telemetry?.[id]?.task_state !== 'IDLE' || telemetry?.[id]?.task_id);
+  const runTemplate = async (template) => {
+    if (readOnly || templatePending) return;
+    setTemplatePending(true);
+    try { await onRunTemplate(template); }
+    finally { setTemplatePending(false); }
   };
-
-  const demoCards = activeTab === 'demo' ? getDemoCards() : [];
-  const followAvailable = demoCards.some((card) => card.onClick === runEscortDemo);
   const renderDemoCard = ({ key, title, desc, executor, group, disabled, onClick }) => {
     const terminal = TERMINALS[executor];
     const label = terminal?.label ?? (group === 'coop' ? '车狗协同' : group === 'pair' ? '双车' : null);
     const labelType = terminal ? (terminal.isUgv ? 'ugv' : 'dog') : 'joint';
     return (
-      <button key={key} className="demo-card" disabled={disabled} onClick={onClick}>
+      <button key={key} className="demo-card" disabled={readOnly || disabled} onClick={onClick}>
         <span className="demo-card-heading">
           <strong>{title}</strong>
           {label && <span className={`demo-executor ${labelType}`}>{label}</span>}
@@ -454,20 +377,37 @@ export default function ControlPanel({
     );
   };
 
+  // L 形走廊在默认出生点无法生成安全短路线，不把失败入口当成可用预设。
+  const trackingDemo = sid && sid !== 'l_corridor' && (
+    <>
+      {renderDemoCard({
+        key: 'dual-align', title: '双车动态对准演示', group: 'pair',
+        desc: pairUnavailable ? '需两车待命、无协同任务，升杆模式切至冻结脚本' : '高低差部署，移动中跟踪双车天线',
+        disabled: demoPending || pairUnavailable, onClick: () => runDemoAction(),
+      })}
+      {!demoActive && dualAlignDemo?.scene_id === sid && dualAlignDemo?.message && (
+        <small className="muted" role="status">{dualAlignDemo.message}</small>
+      )}
+    </>
+  );
+
   return (
     <div className="right-panel-wrap">
       <button
         className="panel-collapse-btn"
+        aria-label={collapsed ? '展开操作面板' : '收起操作面板'}
+        aria-controls="operations-panel" aria-expanded={!collapsed}
         title={collapsed ? '展开操作面板' : '收起操作面板（全屏看 3D）'}
         onClick={onToggleCollapse}
       >
         {collapsed ? '◀' : '▶'}
       </button>
 
-      <aside className={`right-panel ${collapsed ? 'collapsed' : ''}`}>
+      <aside id="operations-panel" hidden={collapsed} className={`right-panel ${collapsed ? 'collapsed' : ''}`}>
         <header className="panel-header-cards">
           <div className="panel-header-row">
-            <strong>{seriesPanel && !Object.keys(telemetry || {}).length ? "固定站点实验" : "终端"}</strong>
+            <strong>{seriesPanel && telemetry && !Object.keys(telemetry).length ? '固定站点实验' : '终端状态'}</strong>
+            {readOnly && <span className="panel-readonly" role="status">{replayActive ? '历史回放 · 只读' : '遥测未就绪 · 只读'}</span>}
             <button type="button" onClick={onOpenHistory}>运行记录</button>
           </div>
           <div className="terminal-tabs" aria-label="终端切换">
@@ -475,7 +415,7 @@ export default function ControlPanel({
               const terminal = telemetry?.[id];
               const state = terminal?.task_state;
               const stateLabel = STATE_LABELS[state] || state || '等待遥测';
-              const batteryPct = terminal?.battery_pct == null ? null : Math.round(terminal.battery_pct);
+              const batteryPct = Number.isFinite(terminal?.battery_pct) ? Math.round(terminal.battery_pct) : null;
               const battery = batteryPct == null ? '—' : `${batteryPct}%`;
               return (
                 <button key={id} type="button" className="terminal-card"
@@ -516,7 +456,7 @@ export default function ControlPanel({
 
         <div className="panel-scroll-body" ref={panelBodyRef}>
           {seriesPanel || <>
-          {activeTab === 'survey' && sceneData && <SurveyPanel key={sceneData.scene_id} scene={sceneData} replay={replayActive} />}
+          {activeTab === 'survey' && sceneData && <SurveyPanel key={sceneData.scene_id} scene={sceneData} readOnly={readOnly} />}
           <div className="panel-stack" hidden={activeTab !== 'collect'}>
             <section className="step-block">
               <div className="step-head">
@@ -526,7 +466,7 @@ export default function ControlPanel({
                   aria-label="双车天线对齐"
                   aria-checked={pairAuto}
                   className={pairAuto ? 'active' : ''}
-                  disabled={alignmentPending || pairReserved || Boolean(coopState?.active)}
+                  disabled={readOnly || alignmentPending || pairReserved || Boolean(coopState?.active)}
                   title={coopState?.active ? '请先结束车狗协同任务' : undefined}
                   onClick={async () => {
                     setAlignmentPending(true);
@@ -534,14 +474,14 @@ export default function ControlPanel({
                     finally { setAlignmentPending(false); }
                   }}
                 >
-                  {pairAuto ? '天线自动对齐' : '天线手动'}
+                  {replayActive ? '回放只读' : pairAuto ? '天线自动对齐' : '天线手动'}
                 </button>
               </div>
               {alignment && (
                 <div className="link-hero">
                   <div className="link-hero-snr">
                     <span className="link-hero-value">{alignment.snr_db?.toFixed(2)}</span>
-                    <span className="link-hero-unit">dB {replayActive ? '历史回放 SNR' : '当前实时 SNR'}</span>
+                    <span className="link-hero-unit">dB {replayActive ? '历史回放 SNR' : readOnly ? '最近一帧 SNR' : '实时 SNR'}</span>
                     <span className={`grade-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : 'poor'}`}>{alignment.link_grade}</span>
                   </div>
                   <div className="link-hero-meta">
@@ -568,7 +508,7 @@ export default function ControlPanel({
                 <details className="link-details">
                   <summary>链路细节（距离 / 路损 / 角误差 / 速率）</summary>
                 <div className="kv-grid">
-                  <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{alignment.distance_3d_m.toFixed(2)} m</span></div>
+                  <div className="kv-item"><span className="kv-label">板面距离</span><span className="kv-val">{Number.isFinite(alignment.distance_3d_m) ? `${alignment.distance_3d_m.toFixed(2)} m` : '—'}</span></div>
                   <div className="kv-item"><span className="kv-label">对齐 / 视距</span><span className={`state-pill ${alignment.los_status === 'NLoS' ? 'ERROR' : alignment.is_aligned ? 'CHARGING' : 'PAUSED'}`}>{alignment.is_aligned ? '已对齐' : '对齐中'} · {alignment.los_status}</span></div>
                   <div className="kv-item"><span className="kv-label">总路损</span><span className="kv-val">{alignment.path_loss_db == null ? '—' : `${alignment.path_loss_db.toFixed(1)} dB`}</span></div>
                   <div className="kv-item"><span className="kv-label">质量等级</span><span className={`state-pill grade-${alignment.link_grade === '优' ? 'good' : alignment.link_grade === '中' ? 'mid' : alignment.link_grade === '差' ? 'poor' : 'na'}`}>{alignment.link_grade || '—'}</span></div>
@@ -628,15 +568,17 @@ export default function ControlPanel({
               selectedEventId={selectedEventId}
               onSelectEvent={onSelectEvent}
             />
-            <section className="step-block" aria-label="自主单端升杆恢复">
-              <div className="step-head"><span>自主单端升杆恢复 · ugv_01</span></div>
-              <small className="muted">SNR 低于触发门限持续 1 s → 停车复测 → 升杆 2.2 m → 验证恢复 → 保持高杆续行。门限为演示质量门限（非真实中断）；100 Mbps 仅模型封顶。</small>
+            <section className="step-block comm-controls" aria-label="自主单端升杆恢复">
+              <div className="step-head">
+                <span>单端升杆恢复 · ugv_01</span>
+                <small>目标裕量 {fmtDb(margins?.margin_to_target_db)}</small>
+              </div>
               <div className="btn-grid" role="group" aria-label="自动升杆模式">
                 {AUTO_MAST_MODES.map(([mode, label]) => (
                   <button key={mode} type="button"
-                    className={(autoMast?.mode || 'off') === mode ? 'active' : ''}
-                    aria-pressed={(autoMast?.mode || 'off') === mode}
-                    disabled={autoMastPending}
+                    className={autoMast?.mode === mode ? 'active' : ''}
+                    aria-pressed={autoMast?.mode === mode}
+                    disabled={readOnly || autoMastPending}
                     onClick={async () => {
                       setAutoMastPending(true);
                       try { await onAutoMastMode(mode); }
@@ -646,17 +588,8 @@ export default function ControlPanel({
                   </button>
                 ))}
               </div>
-              {autoMast?.quality_margins && (
-                <small className="muted" style={{ display: 'block' }}>
-                  演示质量门限（相对门限，非真实中断）：目标 {autoMast.quality_margins.target_snr_db} dB / 触发 &lt;{autoMast.quality_margins.trigger_snr_db} dB 持续 {autoMast.quality_margins.trigger_hold_s} s / 恢复 &gt;{autoMast.quality_margins.recovery_snr_db} dB 持续 {autoMast.quality_margins.recovery_hold_s} s
-                  {autoMast.quality_margins.margin_to_target_db != null
-                    ? `；目标质量裕量 ${fmtDb(autoMast.quality_margins.margin_to_target_db)}（与通信质量等级裕量分离）`
-                    : '；目标质量裕量待监测数据'}
-                </small>
-              )}
-              <small className="muted">人工暂停/取消优先，控制器立即退出且不自动继续。</small>
               <label className="toggle-row">
-                <input type="checkbox" checked={positionSelectionEnabled}
+                <input type="checkbox" disabled={readOnly || autoMastPending} checked={positionSelectionEnabled}
                   onChange={async (e) => {
                     const enabled = e.target.checked;
                     onPositionSelectionEnabled?.(enabled);
@@ -669,77 +602,96 @@ export default function ControlPanel({
                       } finally { setAutoMastPending(false); }
                     }
                   }} />
-                <span>升杆无效时通信感知选点（附近候选评分移动恢复）</span>
+                <span>升杆无效时自动选点移动</span>
               </label>
+              <div className="comm-limits" aria-label="SNR 演示门限">
+                <span>触发 <b>{margins?.trigger_snr_db == null ? '—' : `< ${margins.trigger_snr_db} dB`}</b></span>
+                <span>恢复 <b>{margins?.recovery_snr_db == null ? '—' : `> ${margins.recovery_snr_db} dB`}</b></span>
+                <span>目标 <b>{margins?.target_snr_db == null ? '—' : `${margins.target_snr_db} dB`}</b></span>
+              </div>
+              <small>演示门限不代表断链；{alignment?.rate_cap_mbps ?? '—'} Mbps 仅为模型上限。</small>
+              <details className="comm-help">
+                <summary>恢复流程与判定条件</summary>
+                <p>仅监测模式不干预行驶。自动恢复时，SNR 低于触发门限持续 {margins?.trigger_hold_s ?? '—'} s 后停车复测，仍未恢复才升杆至 {config?.target_mast_m ?? '—'} m。</p>
+                <p>两端对准误差均 ≤ {config?.align_threshold_deg ?? '—'}°，SNR 高于恢复门限持续 {margins?.recovery_hold_s ?? '—'} s 后确认恢复。目标裕量是当前 SNR 减目标值，不是通信等级裕量。</p>
+                <p>若升杆未恢复且允许选点，控制器按附近候选点评分择点移动。人工暂停或取消优先，不自动续行。</p>
+              </details>
             </section>
-            <section className="step-block" aria-label="通信感知选点与覆盖热力图">
-              <div className="step-head"><span>通信感知选点 · 覆盖热力图</span></div>
-              <small className="muted">
-                热力图为后端网格预测（假设杆高 2.2 m、双端理想对准，前端只着色）；
-                绿 SNR&gt;恢复门限 / 黄绿 触发–恢复 / 琥珀 40–触发 / 红 &lt;40 dB。
-                门限为演示质量门限（非真实中断）。
-              </small>
-              <div className="btn-grid" role="group" aria-label="热力图开关">
+            <section className="step-block comm-controls" aria-label="通信感知选点与覆盖热力图">
+              <div className="step-head">
+                <span>通信感知选点 · 覆盖热力图</span>
+                {grid && <small role="status">仿真 {grid.sim_time_s ?? '—'} s</small>}
+              </div>
+              <div className="btn-grid-2" role="group" aria-label="热力图开关">
                 <button type="button" className={heatmapVisible ? 'active' : ''}
-                  aria-pressed={heatmapVisible} disabled={heatmapLoading}
+                  aria-pressed={heatmapVisible} disabled={readOnly || heatmapLoading}
                   onClick={() => onToggleHeatmap?.(!heatmapVisible)}>
                   {heatmapVisible ? '关闭热力图' : '打开热力图'}
                 </button>
-                <button type="button" disabled={heatmapLoading || !heatmapVisible}
+                <button type="button" disabled={readOnly || heatmapLoading || !heatmapVisible}
                   onClick={() => onRefreshHeatmap?.()}>
                   {heatmapLoading ? '计算中…' : '刷新热力图'}
                 </button>
               </div>
-              {heatmapData && heatmapVisible && (
-                <small className="muted" style={{ display: 'block' }} role="status">
-                  热力图仿真时间 {heatmapData.sim_time_s} s · 场景 {heatmapData.scene_id}
-                  {' '}· 参考端 ({heatmapData.reference_position?.x}, {heatmapData.reference_position?.y})
-                  {' '}· {heatmapData.cells?.length} 格（步长 {heatmapData.step_m} m）
-                </small>
+              <small>网格预测 · 杆高 {grid ? grid.mast_m ?? '—' : 2.2} m · 双端理想对准</small>
+              {heatmapVisible && !heatmapLoading && !grid && (
+                <small role="status">暂无当前场景的预测数据，请刷新热力图。</small>
               )}
-              {autoMast?.position_selection?.selected && (
-                <div className="compare-summary">
+              <details className="comm-help">
+                <summary>{grid ? '预测依据与图例' : '预测依据'}</summary>
+                <p>后端固定参考端，逐格预测另一端的 SNR。网格反映计算时的场景，不随车辆实时更新。</p>
+                {grid && (
+                  <>
+                    <p>{grid.scene_id ?? '—'} · 参考端 ({grid.reference_position?.x ?? '—'}, {grid.reference_position?.y ?? '—'})
+                      {' · '}{grid.cells?.length ?? '—'} 格 · 步长 {grid.step_m ?? '—'} m</p>
+                    <ul className="comm-legend" aria-label="预测 SNR 图例">
+                      <li><i style={{ background: '#22c55e' }} />绿：高于恢复门限（{grid.recovery_snr_db ?? '—'} dB）</li>
+                      <li><i style={{ background: '#a3e635' }} />黄绿：触发至恢复门限，含两端</li>
+                      <li><i style={{ background: '#f59e0b' }} />琥珀：≥ 40 dB 且低于触发门限（{grid.trigger_snr_db ?? '—'} dB）</li>
+                      <li><i style={{ background: '#ef4444' }} />红：低于 40 dB</li>
+                    </ul>
+                  </>
+                )}
+              </details>
+              {point && (
+                <>
                   <small role="status">
-                    选中点 ({autoMast.position_selection.selected.x}, {autoMast.position_selection.selected.y})
-                    {' '}预测 SNR 高杆 {autoMast.position_selection.selected.predicted_snr_high_db} /
-                    {' '}低杆 {autoMast.position_selection.selected.predicted_snr_low_db} dB
-                    {' '}· {autoMast.position_selection.selected.los_status}
-                    {' '}· 路径 {autoMast.position_selection.selected.path_length_m} m
-                    {' '}· 评分 {autoMast.position_selection.selected.score}
-                    {autoMast.position_selection.actual_move_distance_m != null
-                      ? ` · 实际移动 ${autoMast.position_selection.actual_move_distance_m} m` : ''}
-                    {autoMast.position_selection.retest_snr_db != null
-                      ? ` · 复测 ${autoMast.position_selection.retest_snr_db} dB` : ''}
+                    选中点 ({point.x ?? '—'}, {point.y ?? '—'})
+                    {selection.actual_move_distance_m != null && ` · 实际移动 ${selection.actual_move_distance_m} m`}
+                    <br />预测 SNR：高杆 {point.predicted_snr_high_db ?? '—'} / 低杆 {point.predicted_snr_low_db ?? '—'} dB
+                    {selection.retest_snr_db != null && (
+                      <><br />复测 SNR：{selection.retest_snr_db} dB（杆高 {selection.retest_mast_m ?? '—'} m）</>
+                    )}
                   </small>
-                  <div className="kv-grid">
-                    {(autoMast.position_selection.top_candidates || []).slice(0, 5).map((c) => (
-                      <div className="kv-item" key={`${c.rank}-${c.x}-${c.y}`}>
-                        <span className="kv-label">候选{c.rank} ({c.x}, {c.y})</span>
-                        <span className="kv-val">
-                          {c.predicted_snr_high_db} dB · {c.path_length_m} m · 分 {c.score}
-                        </span>
-                      </div>
+                  <details className="comm-help">
+                    <summary>候选点与评分</summary>
+                    <p>{point.los_status ?? '—'}
+                      {' · '}路径 {point.path_length_m ?? '—'} m · 评分 {point.score ?? '—'}</p>
+                    {(selection.top_candidates || []).slice(0, 5).map(c => (
+                      <p key={`${c.rank}-${c.x}-${c.y}`}>
+                        {c.rank}. ({c.x}, {c.y}) · {c.predicted_snr_high_db ?? '—'} dB
+                        {' · '}{c.path_length_m ?? '—'} m · 评分 {c.score ?? '—'}
+                      </p>
                     ))}
-                  </div>
-                  <small className="muted">{autoMast.position_selection.score_formula}</small>
-                </div>
+                    {selection.score_formula && <p>{selection.score_formula}</p>}
+                  </details>
+                </>
               )}
-              {autoMast?.position_selection?.status === 'no_solution' && (
+              {selection?.status === 'no_solution' && (
                 <small role="alert" style={{ display: 'block' }}>
                   选点无解：附近无可达恢复点，保持停车报告失败（未移动）。
                 </small>
               )}
             </section>
-            <ExperimentPanel experiment={experiment} sceneId={sceneData?.scene_id}
+            <ExperimentPanel readOnly={readOnly} ensureScene={ensureExperimentScene} experiment={experiment}
               onUpdate={onExperimentUpdate} />
-            <CollectionPanel key={sceneData?.scene_id} scene={sceneData} collection={collection}
+            <CollectionPanel readOnly={readOnly} pairUnavailable={pairUnavailable} key={sceneData?.scene_id} scene={sceneData} collection={collection}
               onUpdate={onCollectionUpdate} onResync={onCollectionResync} />
-            <section className="step-block" aria-label="冻结双端升杆对比">
+            {sid === 'corridor_lab' && <section className="step-block" aria-label="冻结双端升杆对比">
               <div className="step-head"><span>冻结双端升杆对比</span></div>
               <small className="muted">同一对点位，杆高 0.8 m vs 2.2 m 各跑一次定点采集（corridor_lab，遮挡：走廊南侧临时箱，顶高 1.05 m）。</small>
               <button className="btn-primary action-button" type="button"
-                disabled={compareActive ? false : pairReserved || !sceneData || sceneData.scene_id !== 'corridor_lab'}
-                title={sceneData?.scene_id !== 'corridor_lab' ? '链路对比演示只在 corridor_lab 场景跑' : undefined}
+                disabled={readOnly || (!compareActive && pairUnavailable)}
                 onClick={onLinkCompare}>
                 <strong>{compareActive ? '取消对比演示' : '开始链路对比演示'}</strong>
                 <small>{compareActive ? '正在跑两段定点采集' : '低杆 NLoS → 升杆 → 高杆 LoS'}</small>
@@ -778,37 +730,28 @@ export default function ControlPanel({
                   </small>
                 </div>
               )}
-            </section>
-            <section className="step-block" aria-label="一键演示">
-              <div className="step-head"><span>一键演示</span></div>
-              {renderDemoCard({
-                key: 'dual-align', title: '双车动态对准演示', group: 'pair',
-                desc: '高低差部署，移动中实时 3D 波束跟踪',
-                disabled: demoPending || demoActive || !sceneData, onClick: () => runDemoAction(),
-              })}
-              {!demoActive && dualAlignDemo?.scene_id === sceneData?.scene_id && dualAlignDemo?.message && (
-                <small className="muted" role="status">{dualAlignDemo.message}</small>
-              )}
-            </section>
+            </section>}
+            {trackingDemo && <section className="step-block" aria-label="动态对准">{trackingDemo}</section>}
           </div>
 
           {activeTab === 'demo' && (
-            <div className="panel-stack">
+            <fieldset disabled={readOnly} className="panel-stack">
               <section className="panel-stack">
-                <h2 className="panel-group-title">一键演示</h2>
-                {demoCards.filter((card) => card.group !== 'coop').map(renderDemoCard)}
-                {renderDemoCard({
-                  key: 'dual-align', title: '双车动态对准演示', group: 'pair',
-                  desc: '高低差部署，移动中实时 3D 波束跟踪',
-                  disabled: demoPending || demoActive || !sceneData, onClick: () => runDemoAction(),
+                <h2 className="panel-group-title">场景任务 · {sceneData?.name}</h2>
+                {!cards.length && <small className="muted">当前场景未配置任务模板，可在下方自定义任务。</small>}
+                {cards.map(card => renderDemoCard({
+                  ...card, disabled: card.disabled || templatePending,
+                  onClick: () => runTemplate(card.template),
+                }))}
+                {trackingDemo}
+                {reject && renderDemoCard({
+                  key: 'reject', title: reject + '测试', executor: 'ugv_01',
+                  desc: '下发禁行点，验证无人车拒绝该目标', onClick: runUgvRejectDemo,
                 })}
-                {!demoActive && dualAlignDemo?.scene_id === sceneData?.scene_id && dualAlignDemo?.message && (
-                  <small className="muted" role="status">{dualAlignDemo.message}</small>
-                )}
               </section>
 
-              <section className="panel-stack">
-                {demoCards.some(c => c.group === 'coop') && <h2 className="panel-group-title">车狗协同</h2>}
+              {(followAvailable || relay) && <section className="panel-stack">
+                <h2 className="panel-group-title">车狗协同</h2>
                 {followAvailable && <div className="step-block">
                   <div className="form-row" style={{ marginBottom: 0 }}>
                   <label htmlFor="follow-distance">跟随目标间距</label>
@@ -826,8 +769,15 @@ export default function ControlPanel({
                   </span>
                 </div>
                 </div>}
-                {demoCards.filter((card) => card.group === 'coop').map(renderDemoCard)}
-              </section>
+                {followAvailable && renderDemoCard({
+                  key: 'escort', title: '车狗定距跟随', group: 'coop',
+                  desc: '机器狗领航，无人车定距跟随并对准', onClick: runEscortDemo,
+                })}
+                {relay && renderDemoCard({
+                  key: 'relay', title: relay, group: 'coop',
+                  desc: '无人车升杆中继，机器狗进入盲区', onClick: runRelayDemo,
+                })}
+              </section>}
 
               <section className="panel-stack">
                 <h2 className="panel-group-title">自定义任务</h2>
@@ -839,7 +789,7 @@ export default function ControlPanel({
                   </div>
                   <div className="btn-grid-2">
                     {Object.entries(TERMINALS).map(([id, { label }]) => (
-                      <button key={id} className={id === selectedTerminal ? 'active' : ''}
+                      <button key={id} aria-pressed={id === selectedTerminal} className={id === selectedTerminal ? 'active' : ''}
                         onClick={() => onSelectTerminal(id)}>
                         {label}
                       </button>
@@ -868,7 +818,7 @@ export default function ControlPanel({
                   </button>
 
                   <div className="form-row">
-                    <select value={presetWpId} onChange={(e) => setPresetWpId(e.target.value)}>
+                    <select aria-label="预设点" value={presetWpId} onChange={(e) => setPresetWpId(e.target.value)}>
                       {(sceneData?.waypoints || []).map((w) => (
                         <option key={w.point_id} value={w.point_id}>
                           {w.point_id} · {w.name} ({TERRAIN_LABELS[w.terrain] || w.terrain})
@@ -892,7 +842,7 @@ export default function ControlPanel({
                           </span>
                           <button
                             style={{ padding: '1px 5px', fontSize: 10 }}
-                            onClick={() => onRemoveWaypoint(idx)}
+                            aria-label={`移除航点 ${idx + 1}`} onClick={() => onRemoveWaypoint(idx)}
                           >
                             ×
                           </button>
@@ -911,7 +861,7 @@ export default function ControlPanel({
 
                   <div className="form-row">
                     <label>任务模式</label>
-                    <select value={taskType} onChange={(e) => setTaskType(e.target.value)}>
+                    <select aria-label="任务模式" value={taskType} onChange={(e) => setTaskType(e.target.value)}>
                       {taskOptions.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
@@ -925,7 +875,7 @@ export default function ControlPanel({
                       <button
                         className="details-toggle"
                         style={{ marginBottom: showAdvanced ? 6 : 8 }}
-                        onClick={() => setShowAdvanced((v) => !v)}
+                        aria-expanded={showAdvanced} onClick={() => setShowAdvanced((v) => !v)}
                       >
                         {showAdvanced ? '▼ 收起高级参数' : '▶ 高级参数（停泊秒数 / 升杆 / 姿态，已设默认值）'}
                       </button>
@@ -938,7 +888,7 @@ export default function ControlPanel({
                               type="number"
                               min="0"
                               max="30"
-                              value={dwellSec}
+                              aria-label="停泊秒数" value={dwellSec}
                               onChange={(e) => setDwellSec(e.target.value)}
                             />
                             {taskType === 'ROUTE_PATROL' && (
@@ -948,7 +898,7 @@ export default function ControlPanel({
                                   type="number"
                                   min="1"
                                   max="10"
-                                  value={loopCount}
+                                  aria-label="圈数" value={loopCount}
                                   onChange={(e) => setLoopCount(e.target.value)}
                                 />
                               </>
@@ -963,7 +913,7 @@ export default function ControlPanel({
                                 step="0.1"
                                 min="0.8"
                                 max="2.5"
-                                value={liftHeight}
+                                aria-label="升杆高度" value={liftHeight}
                                 onChange={(e) => setLiftHeight(e.target.value)}
                               />
                               <label style={{ minWidth: 42 }}>云台°</label>
@@ -972,7 +922,7 @@ export default function ControlPanel({
                                 step="15"
                                 min="-180"
                                 max="180"
-                                value={gimbalYaw}
+                                aria-label="云台角度" value={gimbalYaw}
                                 onChange={(e) => setGimbalYaw(e.target.value)}
                               />
                             </div>
@@ -981,7 +931,7 @@ export default function ControlPanel({
                           {!isUgv && taskType === 'TERRAIN_REACH' && (
                             <div className="form-row">
                               <label>到点姿态</label>
-                              <select value={dogPosture} onChange={(e) => setDogPosture(e.target.value)}>
+                              <select aria-label="到点姿态" value={dogPosture} onChange={(e) => setDogPosture(e.target.value)}>
                                 <option value="STAND">站立待命</option>
                                 <option value="CROUCH">匍匐下蹲</option>
                                 <option value="TILT_15">前倾 15°</option>
@@ -995,7 +945,7 @@ export default function ControlPanel({
 
                   <button
                     className="btn-primary action-button"
-                    disabled={taskType !== 'AUTO_CHARGE' && draftWaypoints.length === 0}
+                    disabled={readOnly || (taskType !== 'AUTO_CHARGE' && draftWaypoints.length === 0)}
                     onClick={handleDispatch}
                   >
                     <strong>下发任务</strong>
@@ -1003,7 +953,7 @@ export default function ControlPanel({
                   </button>
                 </div>
               </section>
-            </div>
+            </fieldset>
           )}
 
           {activeTab === 'manual' && (
@@ -1026,10 +976,10 @@ export default function ControlPanel({
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#475569', marginBottom: 6 }}>
                     <span>
-                      实时 Yaw: <strong>{Math.round(gimbalTelemetry?.gimbal_yaw ?? 0)}°</strong>
+                      方位角： <strong>{Math.round(gimbalTelemetry?.gimbal_yaw ?? 0)}°</strong>
                     </span>
                     <span>
-                      实时 Pitch: <strong>{Math.round(gimbalTelemetry?.gimbal_pitch ?? 0)}°</strong>
+                      俯仰角： <strong>{Math.round(gimbalTelemetry?.gimbal_pitch ?? 0)}°</strong>
                     </span>
                   </div>
                   <div className="form-row" style={{ marginBottom: 5 }}>
@@ -1041,7 +991,7 @@ export default function ControlPanel({
                       step="5"
                       value={manualYaw}
                       aria-label="云台方位角"
-                      disabled={gimbalLocked || pairReserved}
+                      disabled={readOnly || gimbalLocked || pairReserved}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setManualYaw(val);
@@ -1061,7 +1011,7 @@ export default function ControlPanel({
                       step="5"
                       value={manualPitch}
                       aria-label="云台俯仰角"
-                      disabled={gimbalLocked || pairReserved}
+                      disabled={readOnly || gimbalLocked || pairReserved}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         setManualPitch(val);
@@ -1075,7 +1025,7 @@ export default function ControlPanel({
                   <div className="form-row" style={{ marginBottom: 7 }}>
                     <label htmlFor="manual-lift-height">杆高 m</label>
                     <input id="manual-lift-height" type="range" min="0.8" max="2.5" step="0.05"
-                      disabled={pairReserved || telemetry?.[gimbalTerminal]?.task_state !== 'IDLE'}
+                      disabled={readOnly || pairReserved || telemetry?.[gimbalTerminal]?.task_state !== 'IDLE'}
                       value={manualLift} onChange={(e) => setManualLift(Number(e.target.value))}
                       onPointerUp={(e) => onControlGimbal?.(gimbalTerminal, { lift_height: Number(e.currentTarget.value) })}
                       onKeyUp={(e) => {
@@ -1086,7 +1036,7 @@ export default function ControlPanel({
                     />
                     <span>{manualLift.toFixed(2)} m</span>
                   </div>
-                  <button className="demo-card" disabled={gimbalLocked || pairReserved}
+                  <button className="demo-card" disabled={readOnly || gimbalLocked || pairReserved}
                     onClick={() => {
                       onFocusTerminal?.(gimbalTerminal);
                       onControlGimbal?.(gimbalTerminal, { demo_scan: true });
@@ -1141,7 +1091,7 @@ export default function ControlPanel({
                       className="btn-ok"
                       type="button"
                       style={{ width: '100%', marginTop: 8 }}
-                      disabled={!canChargeSelected}
+                      disabled={readOnly || !canChargeSelected}
                       title={!canChargeSelected ? '双车任务进行中，暂不能返航' : undefined}
                       onClick={() => onSendCommand(selectedTerminal, 'RETURN_CHARGE')}
                     >
@@ -1150,7 +1100,7 @@ export default function ControlPanel({
                   </>
                 )}
               </section>
-              <section className="panel-stack">
+              <fieldset disabled={readOnly} className="panel-stack">
                 <h2 className="panel-group-title">异常测试 · {selectedTerminal}</h2>
                 <div className="fault-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1189,7 +1139,7 @@ export default function ControlPanel({
                     模拟定位丢失报错
                   </button>
                 </div>
-              </section>
+              </fieldset>
             </div>
           )}
           </>}
@@ -1197,8 +1147,8 @@ export default function ControlPanel({
 
         {/* P2-7：面板底部不再常挂“返航充电”按钮（已收进手动页详情卡片）；
             平时无状态行时整条底部栏不渲染，只在有协同 / 演示 / 采集 / 任务命令行时出现。 */}
-        {!seriesPanel && (coopState?.active || demoActive || collecting || commandTerminal) && (
-        <div className="panel-footer-bar">
+        {!seriesPanel && !replayActive && (coopState?.active || demoActive || collecting || commandTerminal) && (
+        <fieldset disabled={readOnly} className="panel-footer-bar">
           {coopState?.active && (
             <div className={`coop-strip ${coopState.link_status === 'WARN' ? 'warn' : ''}`}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
@@ -1252,7 +1202,7 @@ export default function ControlPanel({
               <button onClick={() => onSendCommand(commandTerminal, 'CANCEL')}>取消任务</button>
             </div>
           )}
-        </div>
+        </fieldset>
         )}
       </aside>
     </div>

@@ -1302,7 +1302,7 @@ const SceneViewport = React.memo(function SceneViewport({
       } else {
         coopBeam.group.visible = false;
       }
-      const pairVisible = pair && sd
+      const pairVisible = pair && sd && Number.isFinite(pair.distance_3d_m)
         && visualStates.ugv_01?.scene_id === sd.scene_id && visualStates.ugv_02?.scene_id === sd.scene_id;
       if (pairVisible) {
         ugv.beamAnchor.getWorldPosition(tmpBeamStart);
