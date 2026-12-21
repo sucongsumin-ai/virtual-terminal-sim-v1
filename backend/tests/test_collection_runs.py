@@ -325,6 +325,30 @@ async def check_slow_websocket():
         main.ws_clients.clear()
 
 
+def test_websocket_send_failure_during_cancellation():
+    async def scenario():
+        from starlette.websockets import WebSocketDisconnect
+
+        reports = []
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _, context: reports.append(context))
+        queue = asyncio.Queue()
+        queue.put_nowait({})
+
+        class Socket:
+            async def send_json(self, frame):
+                # The receiver can cancel the sender as this send fails.
+                sender.cancel()
+                raise WebSocketDisconnect(code=1006)
+
+        sender = asyncio.create_task(main.send_telemetry(Socket(), queue))
+        await asyncio.gather(sender, return_exceptions=True)
+        await asyncio.sleep(0)
+        assert not reports
+
+    asyncio.run(scenario())
+
+
 def check_lowering():
     engine = new_engine()
     try:

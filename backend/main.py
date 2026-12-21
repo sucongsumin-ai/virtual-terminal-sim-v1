@@ -72,7 +72,8 @@ async def send_telemetry(ws, queue, timeout=0.5):
             finally:
                 if not send.done():
                     send.cancel()
-                    await asyncio.gather(send, return_exceptions=True)
+                # The peer and sender can disconnect in the same event-loop turn.
+                await asyncio.gather(send, return_exceptions=True)
     except Exception:
         ws_clients.pop(ws, None)
         with suppress(Exception):
