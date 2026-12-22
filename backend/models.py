@@ -66,6 +66,8 @@ class CoopTaskRequest(BaseModel):
     loop_count: int = Field(default=1, ge=1, le=10)
     dwell_sec: float = Field(default=3.0, ge=0.0, le=60.0)
     waypoints: List[WaypointInput] = Field(default_factory=list)
+    handoff_waypoint: Optional[WaypointInput] = None
+    speed_limit_mps: Optional[float] = Field(default=None, ge=0.1, le=1.5)
 
 
 class CoopCommandRequest(BaseModel):

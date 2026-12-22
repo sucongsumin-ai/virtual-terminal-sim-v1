@@ -185,7 +185,29 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     assert len(statuses) == 1 and statuses[0]["state"] == "RUNNING"
     assert_schema_valid(statuses[0])
 
-    t_mono = 100.8
+    ugv = engine.terminals["ugv_01"]
+    pause = {**exec_cmd, "action": "pause", "control_seq": 1}
+    resume = {**exec_cmd, "action": "resume", "control_seq": 2}
+    assert_schema_valid(pause)
+    assert_schema_valid(resume)
+    handler.handle_incoming(cmd_topic, {**pause, "lease_token": "wrong-lease"}, now_mono=100.8)
+    assert ugv.state == TaskState.MOVING
+    handler.handle_incoming(cmd_topic, pause, now_mono=100.9)
+    assert ugv.state == TaskState.PAUSED
+    assert_schema_valid(sent[-1][1])
+    assert sent[-1][1]["control_seq"] == 1 and sent[-1][1]["state"] == "PAUSED"
+    paused_position = (ugv.pose.x, ugv.pose.y)
+    engine.step(0.05)
+    handler.tick(now_mono=101.0)
+    assert paused_position == (ugv.pose.x, ugv.pose.y)
+    handler.handle_incoming(cmd_topic, resume, now_mono=101.1)
+    assert ugv.state == TaskState.MOVING
+    assert_schema_valid(sent[-1][1])
+    assert sent[-1][1]["control_seq"] == 2 and sent[-1][1]["state"] == "RUNNING"
+    handler.handle_incoming(cmd_topic, pause, now_mono=101.2)
+    assert ugv.state == TaskState.MOVING
+
+    t_mono = 101.2
     for _ in range(300):
         engine.step(0.05)
         t_mono += 0.05
@@ -205,9 +227,11 @@ def test_navigation_goto_full_lifecycle_and_ack_retry() -> None:
     assert res["error"] is None
     assert "static_config" in res["metadata"]
     meta = res["metadata"]
+    assert abs(meta["timing"]["active_s"] - meta["timing"]["run_s"] - 0.2) < 0.001
     summary = meta["transport"]
     assert summary.startswith(f"到达 P02 ({ugv.pose.x:.1f}, {ugv.pose.y:.1f})")
-    assert f"耗时 {t_mono - 100.7:.1f}s" in summary
+    assert abs(meta["duration_s"] - (t_mono - 100.7)) < 0.001
+    assert f"耗时 {meta['duration_s']:.1f}s" in summary
     assert f"电量 {ugv.battery_pct:.0f}%" in summary and f"杆高 {ugv.lift_height:.2f}m" in summary
     assert meta["distance_m"] >= hypot(ugv.pose.x - 4.5, ugv.pose.y - 7.5) - 0.001
     assert f"行驶 {meta['distance_m']:.1f}m" in summary and "驻留" not in summary

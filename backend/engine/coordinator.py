@@ -48,6 +48,7 @@ class CoopCoordinator:
         self._replan_timer: float = 0.0
         self._leader_history: List[Tuple[float, float, int]] = []
         self._escort_settle_timer: float = 0.0
+        self._speed_limit_mps: Optional[float] = None
 
     def reset(self) -> None:
         self._restore_terminal_defaults()
@@ -59,6 +60,7 @@ class CoopCoordinator:
         self._replan_timer = 0.0
         self._leader_history.clear()
         self._escort_settle_timer = 0.0
+        self._speed_limit_mps = None
 
     def _restore_terminal_defaults(self) -> None:
         for term in self.terminals.values():
@@ -196,6 +198,7 @@ class CoopCoordinator:
 
         coop_id = req.coop_id or f"COOP_{int(time.time())}_{uuid.uuid4().hex[:4].upper()}"
         self._dwell_sec = req.dwell_sec
+        self._speed_limit_mps = req.speed_limit_mps
 
         if req.coop_type == CoopType.RELAY_HANDOFF:
             final_raw = req.waypoints[-1]
@@ -214,7 +217,12 @@ class CoopCoordinator:
                 (final_wp.x, final_wp.y, final_floor),
                 dynamic_obstacles,
             )
-            handoff_wp = self._find_best_handoff_point(scene, ugv, final_wp, dynamic_obstacles)
+            handoff_wp = req.handoff_waypoint
+            if handoff_wp is None:
+                handoff_wp = self._find_best_handoff_point(scene, ugv, final_wp, dynamic_obstacles)
+            else:
+                ugv.parking_path(scene, (ugv.pose.x, ugv.pose.y, ugv.floor_idx),
+                                 (handoff_wp.x, handoff_wp.y, handoff_wp.floor_idx or 0), dynamic_obstacles)
 
             self._handoff_wp = handoff_wp
             self._final_wp = final_wp
@@ -238,6 +246,7 @@ class CoopCoordinator:
                     task_id=f"{coop_id}_UGV",
                     scene_id=scene.scene_id,
                     task_type=TaskType.WAYPOINT_DWELL,
+                    speed_limit_mps=self._speed_limit_mps,
                     waypoints=[handoff_wp.model_copy(update={"dwell_sec": 0.0})],
                 ),
                 scene,
@@ -264,6 +273,7 @@ class CoopCoordinator:
                 task_id=f"{coop_id}_LEAD",
                 scene_id=scene.scene_id,
                 task_type=leader_task_type,
+                speed_limit_mps=self._speed_limit_mps,
                 loop_count=req.loop_count,
                 waypoints=req.waypoints,
             ),
@@ -406,6 +416,7 @@ class CoopCoordinator:
                             task_id=f"{self.state.coop_id}_DOG_GO",
                             scene_id=scene.scene_id,
                             task_type=TaskType.TERRAIN_REACH,
+                            speed_limit_mps=self._speed_limit_mps,
                             waypoints=[self._final_wp],
                         ),
                         scene,
@@ -435,6 +446,7 @@ class CoopCoordinator:
                             task_id=f"{self.state.coop_id}_DOG_RET",
                             scene_id=scene.scene_id,
                             task_type=TaskType.TERRAIN_REACH,
+                            speed_limit_mps=self._speed_limit_mps,
                             waypoints=[
                                 WaypointInput(
                                     point_id="HANDOFF_RET",
@@ -517,6 +529,7 @@ class CoopCoordinator:
                             task_id=f"{self.state.coop_id}_FOLLOW",
                             scene_id=scene.scene_id,
                             task_type=TaskType.WAYPOINT_DWELL,
+                            speed_limit_mps=self._speed_limit_mps,
                             waypoints=[
                                 WaypointInput(
                                     point_id="ESCORT_PT",

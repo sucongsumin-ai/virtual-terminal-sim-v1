@@ -1,0 +1,402 @@
+{
+  "navigation.waypoint_dwell": {
+    "operation": "navigation.waypoint_dwell",
+    "version": "1.0.0",
+    "param_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "waypoints",
+        "frame"
+      ],
+      "properties": {
+        "waypoints": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "title": "航点列表",
+          "description": "Ordered waypoints with optional dwell time, lift height, and gimbal yaw.",
+          "default": [
+            {
+              "waypoint_id": "wp-1",
+              "x": 1.5,
+              "y": 0.0,
+              "z": 0.0,
+              "yaw": 0.0,
+              "floor_idx": 0,
+              "dwell_sec": 3.0,
+              "lift_height_m": 0.8,
+              "gimbal_yaw_deg": 0.0
+            },
+            {
+              "waypoint_id": "wp-2",
+              "x": 3.0,
+              "y": 1.5,
+              "z": 0.0,
+              "yaw": 90.0,
+              "floor_idx": 0,
+              "dwell_sec": 5.0,
+              "lift_height_m": 1.0,
+              "gimbal_yaw_deg": 45.0
+            }
+          ],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "waypoint_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "default": "wp-1",
+                "title": "航点ID"
+              },
+              "x": {
+                "type": "number",
+                "minimum": -10000.0,
+                "maximum": 10000.0,
+                "default": 0.0,
+                "title": "X (m)"
+              },
+              "y": {
+                "type": "number",
+                "minimum": -10000.0,
+                "maximum": 10000.0,
+                "default": 0.0,
+                "title": "Y (m)"
+              },
+              "z": {
+                "type": "number",
+                "minimum": -100,
+                "maximum": 500,
+                "default": 0.0,
+                "title": "Z (m)"
+              },
+              "yaw": {
+                "type": "number",
+                "minimum": -360,
+                "maximum": 360,
+                "default": 0.0,
+                "title": "航向 (°)"
+              },
+              "floor_idx": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "default": 0,
+                "title": "楼层序号（首层为 0）"
+              },
+              "dwell_sec": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 120,
+                "default": 3.0,
+                "title": "停泊 (s)"
+              },
+              "dwell_s": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 120,
+                "default": 3.0,
+                "title": "停泊(兼容,s)"
+              },
+              "lift_height_m": {
+                "type": "number",
+                "minimum": 0.8,
+                "maximum": 2.5,
+                "default": 0.8,
+                "title": "升杆 (m)"
+              },
+              "gimbal_yaw_deg": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180,
+                "default": 0.0,
+                "title": "云台 (°)"
+              }
+            }
+          }
+        },
+        "max_speed_mps": {
+          "type": "number",
+          "maximum": 1.5,
+          "default": 0.8,
+          "description": "Maximum linear cruise speed in m/s.",
+          "minimum": 0.1
+        },
+        "stop_on_failure": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "default": true
+        },
+        "frame": {
+          "type": "string",
+          "enum": [
+            "map"
+          ],
+          "default": "map",
+          "description": "Reference coordinate frame (VTS & MQTT nav support map)."
+        }
+      }
+    },
+    "ui_hints": {
+      "waypoints": {
+        "label": "多点升杆停泊航点",
+        "widget": "array_table",
+        "add_label": "添加航点",
+        "item_labels": {
+          "waypoint_id": "航点ID",
+          "x": "X(m)",
+          "y": "Y(m)",
+          "z": "Z(m)",
+          "yaw": "Yaw(°)",
+          "floor_idx": "楼层",
+          "dwell_sec": "停泊(s)",
+          "lift_height_m": "升杆(m)",
+          "gimbal_yaw_deg": "云台(°)"
+        }
+      },
+      "max_speed_mps": {
+        "label": "最大巡航速度",
+        "unit": "m/s",
+        "widget": "number"
+      },
+      "stop_on_failure": {
+        "label": "单点失败即中止",
+        "widget": "checkbox"
+      },
+      "frame": {
+        "label": "坐标系",
+        "widget": "select"
+      }
+    },
+    "result_schema": {},
+    "policy": {
+      "title": "多点升杆停泊 (WAYPOINT_DWELL)",
+      "result_domain": "robot",
+      "risk_level": "physical_motion",
+      "duration_param": null,
+      "roles": [
+        "robot",
+        "mover"
+      ]
+    }
+  },
+  "robot.posture": {
+    "operation": "robot.posture",
+    "version": "1.0.0",
+    "param_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "posture",
+        "hold_s"
+      ],
+      "properties": {
+        "posture": {
+          "type": "string",
+          "enum": [
+            "stand",
+            "crouch",
+            "tilt",
+            "STAND",
+            "CROUCH",
+            "TILT_15"
+          ],
+          "default": "stand"
+        },
+        "hold_s": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 120,
+          "default": 5.0
+        }
+      }
+    },
+    "ui_hints": {
+      "posture": {
+        "label": "预设姿态",
+        "widget": "select"
+      },
+      "hold_s": {
+        "label": "保持时长",
+        "unit": "s",
+        "widget": "number"
+      }
+    },
+    "result_schema": {},
+    "policy": {
+      "title": "机器狗姿态演示 (POSTURE_DEMO)",
+      "result_domain": "robot",
+      "risk_level": "physical_motion",
+      "duration_param": "hold_s",
+      "roles": [
+        "robot"
+      ]
+    }
+  },
+  "robot.coop_mission": {
+    "operation": "robot.coop_mission",
+    "version": "1.0.0",
+    "param_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coop_mode",
+        "role",
+        "peer_node_id",
+        "duration_s"
+      ],
+      "properties": {
+        "coop_mode": {
+          "type": "string",
+          "enum": [
+            "RELAY_HANDOFF",
+            "ESCORT_TRACK"
+          ],
+          "default": "RELAY_HANDOFF"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "carrier_ugv",
+            "scout_dog",
+            "escort"
+          ],
+          "default": "scout_dog"
+        },
+        "peer_node_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "default": "ugv-01"
+        },
+        "handoff_x": {
+          "type": "number",
+          "minimum": -10000.0,
+          "maximum": 10000.0,
+          "default": 2.0
+        },
+        "handoff_y": {
+          "type": "number",
+          "minimum": -10000.0,
+          "maximum": 10000.0,
+          "default": 0.0
+        },
+        "handoff_floor": {
+          "type": "string",
+          "enum": [
+            "B1",
+            "1F",
+            "2F",
+            "3F",
+            "4F"
+          ],
+          "default": "1F"
+        },
+        "follow_distance_m": {
+          "type": "number",
+          "minimum": 3.0,
+          "maximum": 10.0,
+          "default": 5.0
+        },
+        "max_speed_mps": {
+          "type": "number",
+          "maximum": 1.5,
+          "default": 0.8,
+          "minimum": 0.1
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 30
+        }
+      }
+    },
+    "ui_hints": {
+      "coop_mode": {
+        "label": "协同模式",
+        "widget": "select"
+      },
+      "role": {
+        "label": "本机角色",
+        "widget": "select"
+      },
+      "peer_node_id": {
+        "label": "协同对端节点 ID",
+        "widget": "text"
+      },
+      "handoff_x": {
+        "label": "交接点 X",
+        "unit": "m",
+        "widget": "number",
+        "visible_when": {
+          "field": "coop_mode",
+          "in": [
+            "RELAY_HANDOFF"
+          ]
+        }
+      },
+      "handoff_y": {
+        "label": "交接点 Y",
+        "unit": "m",
+        "widget": "number",
+        "visible_when": {
+          "field": "coop_mode",
+          "in": [
+            "RELAY_HANDOFF"
+          ]
+        }
+      },
+      "handoff_floor": {
+        "label": "交接楼层",
+        "widget": "select",
+        "visible_when": {
+          "field": "coop_mode",
+          "in": [
+            "RELAY_HANDOFF"
+          ]
+        }
+      },
+      "follow_distance_m": {
+        "label": "伴随距离",
+        "unit": "m",
+        "widget": "number",
+        "visible_when": {
+          "field": "coop_mode",
+          "in": [
+            "ESCORT_TRACK"
+          ]
+        }
+      },
+      "max_speed_mps": {
+        "label": "协同最大速度",
+        "unit": "m/s",
+        "widget": "number"
+      },
+      "duration_s": {
+        "label": "任务时长",
+        "unit": "s",
+        "widget": "number"
+      }
+    },
+    "result_schema": {},
+    "policy": {
+      "title": "车狗协同任务 (RELAY_HANDOFF / ESCORT_TRACK)",
+      "result_domain": "robot",
+      "risk_level": "physical_motion",
+      "duration_param": "duration_s",
+      "roles": [
+        "robot",
+        "coop_robot"
+      ]
+    }
+  }
+}
