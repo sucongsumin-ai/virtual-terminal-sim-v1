@@ -4,6 +4,7 @@ import tasks from './tasks.json'
 import { fields, setup, validate, sceneFor, experimentRequest } from './model'
 import { download, historyList, saveRun, getRun, deleteRun, summarize } from './records'
 import { LiveMetrics } from './Devices'
+import { createPresentation, playbackTime, presentationIndex, presentationSample } from './playback'
 import './series.css'
 
 const series = [...new Set(tasks.map((t) => t.series))]
@@ -201,37 +202,32 @@ function Trend({ data, index, col }) {
   )
 }
 function Chart({ data, index, col, task }) {
-  const { points, min, max } = useMemo(() => {
-    const v = data.frames
-      .slice(0, index + 1)
-      .map((f) => f.values[col])
-      .filter(Number.isFinite)
-    const min = v.length ? Math.min(...v) : 0,
-      max = v.length ? Math.max(...v) : 0
-    const step = Math.max(1, Math.floor(data.frames.length / 1200))
-    const points = data.frames
-      .slice(0, index + 1)
-      .flatMap((f, i) =>
-        i % step === 0 || i === index
-          ? [{ i, y: f.values[col] == null ? null : 96 - (92 * (f.values[col] - min)) / (max - min || 1) }]
-          : [],
-      )
-    return { points, min, max }
-  }, [data, col, index])
   const x = (i) => (1000 * i) / (data.frames.length - 1 || 1)
-  let pen = false
-  const d = points
-    .filter((p) => p.i <= index)
-    .map((p) => {
-      if (p.y == null) {
+  const { path, min, max } = useMemo(() => {
+    let min = Infinity, max = -Infinity
+    for (const frame of data.frames) {
+      const value = frame.values[col]
+      if (!Number.isFinite(value)) continue
+      min = Math.min(min, value)
+      max = Math.max(max, value)
+    }
+    if (!Number.isFinite(min)) min = max = 0
+    const step = Math.max(1, Math.ceil(data.frames.length / 1200))
+    let pen = false
+    const parts = []
+    for (let i = 0; i < data.frames.length; i++) {
+      const value = data.frames[i].values[col]
+      if (!Number.isFinite(value)) {
         pen = false
-        return ''
+        continue
       }
-      const cmd = pen ? 'L' : 'M'
+      if (i % step !== 0 && i !== data.frames.length - 1 && pen) continue
+      parts.push((pen ? 'L' : 'M') + x(i) + ' ' + (96 - 92 * (value - min) / (max - min || 1)))
       pen = true
-      return cmd + x(p.i) + ' ' + p.y
-    })
-    .join(' ')
+    }
+    return { path: parts.join(' '), min, max }
+  }, [data, col])
+  const clip = React.useId()
   return (
     <div className="ec-chart" title={task.metrics[col][1]}>
       <div>
@@ -239,10 +235,11 @@ function Chart({ data, index, col, task }) {
         <span>{fmt(min)}</span>
       </div>
       <svg viewBox="0 0 1000 100" preserveAspectRatio="none">
+        <defs><clipPath id={clip}><rect width={x(index) + 1} height="100" /></clipPath></defs>
         {data.stages.map((s) => (
           <path key={s.start} d={'M' + x(s.start) + ' 0v100'} stroke="#b7c9df" strokeDasharray="5 4" />
         ))}
-        <path d={d} fill="none" vectorEffect="non-scaling-stroke" stroke="#136ad1" strokeWidth="2" />
+        <path d={path} clipPath={`url(#${clip})`} fill="none" vectorEffect="non-scaling-stroke" stroke="#136ad1" strokeWidth="2" />
         <path d={'M' + x(index) + ' 0v100'} stroke="#007b66" strokeWidth="3" />
       </svg>
     </div>
@@ -362,6 +359,7 @@ export function useSeriesExperiment(speed, readOnly) {
   const [loading, setLoading] = useState(false)
   const [col, metric] = useState(0),
     [index, seek] = useState(0),
+    [displayTime, setDisplayTime] = useState(0),
     [playing, play] = useState(false),
     [restart, resetClock] = useState(0)
   const [results, show] = useState(false),
@@ -370,11 +368,14 @@ export function useSeriesExperiment(speed, readOnly) {
     [replay, setReplay] = useState(false)
   const request = useRef(0)
   const saved = useRef(false)
+  const clock = useRef(null)
   const begin = (d, auto = false, readonly = false) => {
+    clock.current = { data: d, presentation: createPresentation(d), position: 0, startedAt: null, index: 0, speed }
     saved.current = readonly
     setReplay(readonly)
     play(auto)
     seek(0)
+    setDisplayTime(0)
     setData(d)
     metric(d.selected[0])
     show(false)
@@ -389,7 +390,6 @@ export function useSeriesExperiment(speed, readOnly) {
     setTask(t)
     setLoading(true)
     if (data?.id !== t.id) {
-      setScene(null)
       setData(null)
       seek(0)
       edit(false)
@@ -408,7 +408,7 @@ export function useSeriesExperiment(speed, readOnly) {
             rerun && !record?.defaults ? '自定义仿真' : '仿真演示',
           )
       if (token !== request.current) return
-      const layout = await api.getScene(result.scene)
+      const layout = scene?.scene_id === result.scene ? scene : await api.getScene(result.scene)
       if (token !== request.current) return
       setScene(layout)
       begin(result, !record?.preview, !!historyRecord)
@@ -424,6 +424,7 @@ export function useSeriesExperiment(speed, readOnly) {
     request.current++
     setTask(null)
     setData(null)
+    clock.current = null
     setScene(null)
     setLoading(false)
     play(false)
@@ -433,18 +434,18 @@ export function useSeriesExperiment(speed, readOnly) {
     msg('')
   }
   const end = data ? data.frames.length - 1 : 0
-  const duration = data ? Math.min(180, Math.max(60, data.frames.at(-1).time)) : 60
   useEffect(() => {
-    if (!playing || !data || loading) return
-    const t = performance.now(),
-      start = index
+    const current = clock.current
+    if (!playing || !data || loading || current?.data !== data) return
+    current.speed = speed
+    current.startedAt = performance.now()
     const timer = setInterval(() => {
-      const i = Math.min(
-        end,
-        start + Math.floor(((performance.now() - t) * speed * end) / (duration * 1000)),
-      )
+      const time = playbackTime(current, performance.now())
+      const i = presentationIndex(current.presentation.times, time)
+      current.index = i
       seek(i)
-      if (i === end) {
+      setDisplayTime(time)
+      if (time >= current.presentation.end) {
         clearInterval(timer)
         play(false)
         show(true)
@@ -453,10 +454,21 @@ export function useSeriesExperiment(speed, readOnly) {
           saveRun(data).catch(() => msg('浏览器无法保存记录，请直接导出结果。'))
         }
       }
-    }, 50)
-    return () => clearInterval(timer)
+    }, 100)
+    return () => {
+      clearInterval(timer)
+      current.position = playbackTime(current, performance.now())
+      current.startedAt = null
+    }
   }, [playing, data, speed, restart, loading])
   const jump = (i) => {
+    const current = clock.current
+    if (current) {
+      current.startedAt = null
+      current.index = i
+      current.position = current.presentation.times[i]
+      setDisplayTime(current.position)
+    }
     play(false)
     seek(i)
   }
@@ -513,7 +525,7 @@ export function useSeriesExperiment(speed, readOnly) {
   function togglePlayback() {
     if (loading || !data) return
     if (index === end) {
-      seek(0)
+      jump(0)
       resetClock((n) => n + 1)
       play(true)
     } else {
@@ -539,11 +551,13 @@ export function useSeriesExperiment(speed, readOnly) {
     col,
     metric,
     index,
+    displayTime,
     end,
     f,
     s,
     replay,
     playing,
+    clock,
     pause: () => play(false),
     togglePlayback,
     jump,
@@ -566,6 +580,13 @@ export function useSeriesExperiment(speed, readOnly) {
 export function SeriesTimeline({ lab }) {
   const { task, data, col, index, end, f, s, playing, loading, jump, togglePlayback, show } = lab
   if (!data) return null
+  const clock = lab.clock.current
+  const sample = clock?.data === data
+    ? presentationSample(data, clock.presentation, lab.displayTime, index)
+    : null
+  const stateText = Number.isInteger(f.state)
+    ? `接收天线 · 状态 ${sample?.arrayState ?? f.state} · ${sample?.phase ?? '稳定'}`
+    : null
   return (
     <section className="ec series-timeline" aria-label="实验播放进度">
       <header>
@@ -573,6 +594,10 @@ export function SeriesTimeline({ lab }) {
         <small>
           第 {s.run} 轮 · {f.stage + 1}/{data.stages.length} · {s.name}
         </small>
+        {stateText && <small title="切换与稳定过程已放慢显示，结果仍使用模型毫秒值">{stateText}</small>}
+        {sample?.relayHop != null && <small title="分时过程为示意，结果仍使用模型毫秒值">
+          {sample.relayHop === 0 ? '第一跳 · 中继车接收' : '第二跳 · 中继车转发'}
+        </small>}
       </header>
       <Chart task={task} data={data} index={index} col={col} />
       <div className="ec-progress">

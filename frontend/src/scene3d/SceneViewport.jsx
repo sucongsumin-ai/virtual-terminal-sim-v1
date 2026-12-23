@@ -6,7 +6,7 @@ import { buildObstacleMesh, buildSceneGroup, disposeGroup } from './sceneBuilder
 import { createSceneTextures, disposeSceneTextures } from './sceneMaterials';
 import { applySceneLighting, createSceneLighting, fitSceneShadow } from './sceneLighting';
 import { openDevice } from '../experiments/Devices';
-import { createExperimentLayer } from '../experiments/sceneLayer';
+import { createExperimentLayer, renderExperiment } from '../experiments/sceneLayer';
 import { terminalModel } from './robotModels';
 import { downloadUgvGlb } from './exportUgvGlb';
 import { collectObserveOccluders, createObserveCameraController } from './observeCamera';
@@ -147,6 +147,8 @@ function createCoopBeam(pairMode = false) {
   const positions = new Float32Array(6);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const distanceAttribute = new THREE.BufferAttribute(new Float32Array(2), 1);
+  geometry.setAttribute('lineDistance', distanceAttribute);
   const material = new THREE.LineDashedMaterial({
     color: 0x06b6d4,
     dashSize: 0.36,
@@ -173,18 +175,20 @@ function createCoopBeam(pairMode = false) {
   const cones = [];
   // 精修：射线管化加粗（LineBasicMaterial 线宽恒 1px，投影/截图几乎不可见）。
   // 28 段圆柱池：LoS 全显绿实线，NLoS 红白相间虚线段；外加一层低透明辉光管。
-  const beamSegs = [];
+  const segmentCount = 28;
+  let beamSegments = null;
   let beamGlow = null;
+  const a = new THREE.Vector3(), dir = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  const unit = new THREE.Vector3(), quat = new THREE.Quaternion();
+  const segment = new THREE.Object3D();
   if (pairMode) {
     const segGeo = new THREE.CylinderGeometry(0.042, 0.042, 1, 10, 1, true);
     const segMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.96, depthTest: false });
-    for (let i = 0; i < 28; i += 1) {
-      const seg = new THREE.Mesh(segGeo, segMat);
-      seg.renderOrder = 18;
-      seg.frustumCulled = false;
-      beamSegs.push(seg);
-      group.add(seg);
-    }
+    beamSegments = new THREE.InstancedMesh(segGeo, segMat, segmentCount);
+    beamSegments.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    beamSegments.renderOrder = 18;
+    beamSegments.frustumCulled = false;
+    group.add(beamSegments);
     beamGlow = new THREE.Mesh(
       new THREE.CylinderGeometry(0.105, 0.105, 1, 12, 1, true),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.16, depthTest: false, depthWrite: false }),
@@ -220,34 +224,42 @@ function createCoopBeam(pairMode = false) {
     positions[4] = p2[1];
     positions[5] = p2[2];
     geometry.attributes.position.needsUpdate = true;
-    line.computeLineDistances();
+    a.set(p1[0], p1[1], p1[2]);
+    dir.set(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]);
+    const len = Math.max(dir.length(), 1e-4);
+    distanceAttribute.setX(1, len);
+    distanceAttribute.needsUpdate = true;
 
     const isWarn = mode === 'WARN';
+    const strength = extra?.strength ?? 1;
     const isAligning = mode === 'ALIGNING';
     const colorHex = extra?.colorHex ?? (isWarn ? 0xef4444 : isAligning ? 0xf59e0b : 0x10b981);
     const dashed = extra?.dashed ?? !(pairMode && !isWarn);
     material.color.setHex(colorHex);
     material.gapSize = dashed ? 0.18 : 0;
     if (pairMode) {
-      material.opacity = isWarn ? 0.92 : 0.72;
+      material.opacity = (isWarn ? 0.92 : 0.72) * strength;
       cones[0].material.color.copy(material.color);
+      cones[0].material.opacity = 0.08 * strength;
     }
 
-    if (pairMode && beamSegs.length) {
-      const a = new THREE.Vector3(p1[0], p1[1], p1[2]);
-      const b = new THREE.Vector3(p2[0], p2[1], p2[2]);
-      const dir = b.clone().sub(a);
-      const len = Math.max(dir.length(), 1e-4);
-      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().divideScalar(len));
-      const segLen = len / beamSegs.length;
-      beamSegs.forEach((seg, i) => {
-        seg.visible = !dashed || i % 2 === 0;
-        seg.material.color.setHex(colorHex);
-        seg.position.copy(a).addScaledVector(dir, (i + 0.5) / beamSegs.length);
-        seg.quaternion.copy(quat);
-        seg.scale.set(1, segLen * (dashed ? 0.92 : 1.02), 1);
-      });
+    if (beamSegments) {
+      quat.setFromUnitVectors(up, unit.copy(dir).normalize());
+      const stride = dashed ? 2 : 1;
+      const segLen = len / segmentCount;
+      beamSegments.count = segmentCount / stride;
+      beamSegments.material.color.setHex(colorHex);
+      beamSegments.material.opacity = 0.96 * strength;
+      segment.quaternion.copy(quat);
+      segment.scale.set(1, segLen * (dashed ? 0.92 : 1.02), 1);
+      for (let i = 0; i < beamSegments.count; i++) {
+        segment.position.copy(a).addScaledVector(dir, (i * stride + 0.5) / segmentCount);
+        segment.updateMatrix();
+        beamSegments.setMatrixAt(i, segment.matrix);
+      }
+      beamSegments.instanceMatrix.needsUpdate = true;
       beamGlow.material.color.setHex(colorHex);
+      beamGlow.material.opacity = 0.16 * strength;
       beamGlow.position.copy(a).addScaledVector(dir, 0.5);
       beamGlow.quaternion.copy(quat);
       beamGlow.scale.set(1, len, 1);
@@ -286,6 +298,30 @@ function createCoopBeam(pairMode = false) {
   };
 
   return { group, update, cones, setBadgeVisible };
+}
+
+function updatePairBeam(beam, link, anchors, start, end, mode, strength = 1) {
+  const distance = link.distance_3d_m ?? start.distanceTo(end);
+  const isNlos = link.los_status === 'NLoS';
+  const aligned = link.is_aligned ?? true;
+  const grade = link.link_grade ?? '—';
+  const snr = Number.isFinite(link.snr_db) ? link.snr_db.toFixed(0) : '—';
+  const color = grade === '中' ? 0xf59e0b : grade === '差' ? 0xef4444 : 0x10b981;
+  beam.update(start.toArray(), end.toArray(), distance, isNlos ? 'WARN' : aligned ? 'LOCKED' : 'ALIGNING', {
+    colorHex: isNlos ? 0xef4444 : aligned ? color : 0xf59e0b,
+    dashed: isNlos || !aligned,
+    label: `${isNlos ? 'NLoS' : distance.toFixed(1) + ' m'} · SNR ${snr} dB · ${grade}`,
+    strength,
+  });
+  beam.setBadgeVisible(strength === 1 && (mode === '3D' || mode === '2D'));
+  const length = Math.min(distance * 0.3, 2.2);
+  beam.cones.forEach((cone, i) => {
+    cone.visible = mode !== '2D' && length > 0 && Boolean(anchors[i]);
+    if (!cone.visible) return;
+    cone.position.copy(i === 0 ? start : end);
+    anchors[i].getWorldQuaternion(cone.quaternion);
+    cone.scale.setScalar(length);
+  });
 }
 
 
@@ -464,6 +500,7 @@ const SceneViewport = React.memo(function SceneViewport({
   seriesActive = false,
   labData = null,
   labFrame = null,
+  labClock = null,
   labPlaying = false,
   liveTelemetryRef,
   subscribeTelemetry,
@@ -626,6 +663,7 @@ const SceneViewport = React.memo(function SceneViewport({
     sceneData,
     seriesActive,
     labFrame,
+    labClock,
     labPlaying,
     viewMode,
     activeFloor,
@@ -843,7 +881,10 @@ const SceneViewport = React.memo(function SceneViewport({
     }
     const coopBeam = createCoopBeam();
     const pairBeam = createCoopBeam(true);
-    pathGroup.add(coopBeam.group, pairBeam.group);
+    const relayBeam = createCoopBeam(true);
+    const linkGroup = new THREE.Group();
+    linkGroup.add(coopBeam.group, pairBeam.group, relayBeam.group);
+    scene.add(linkGroup);
     // 图层注册表（热力图/候选点仅预留）+ 遮挡交点标记池。
     const layerRegistry = createLayerRegistry(scene);
     const blockerMarkers = Array.from({ length: 8 }, () => createBlockerMarker());
@@ -1040,9 +1081,12 @@ const SceneViewport = React.memo(function SceneViewport({
       orthoCam.updateProjectionMatrix();
     };
 
+    let viewportWidth = 800, viewportHeight = 500;
     const handleResize = () => {
       const w = container.clientWidth || 800;
       const h = container.clientHeight || 500;
+      viewportWidth = w;
+      viewportHeight = h;
       renderer.setSize(w, h);
       perspCam.aspect = w / h;
       perspCam.updateProjectionMatrix();
@@ -1092,6 +1136,7 @@ const SceneViewport = React.memo(function SceneViewport({
     const tmpRoofTop = new THREE.Vector3();
     const tmpHudPos = new THREE.Vector3();
     let lastHudTextAt = 0;
+    let hudBar = null;
 
     const copySnapToVisual = (vs, s) => {
       vs.scene_id = s.scene_id;
@@ -1169,10 +1214,14 @@ const SceneViewport = React.memo(function SceneViewport({
         observeAutoCutaway: obsCutFlag,
         enhanced: isEnhanced,
         seriesActive: inSeries,
-        labFrame: presentExperiment,
+        labFrame: sampledExperiment,
+        labClock,
         labPlaying: experimentPlaying,
       } = stateRef.current;
-      const liveSnap = inSeries ? presentExperiment : liveTelRef.current?.current;
+      const live = liveTelRef.current?.current;
+      const presentExperiment = inSeries ? renderExperiment(labClock?.current, now, experimentPlaying, live?.terminals)
+        ?? sampledExperiment : null;
+      const liveSnap = inSeries ? presentExperiment : live;
       t.pathGroup.visible = !inSeries;
       const rawTel = liveSnap?.terminals;
       const cs = liveSnap?.coopState;
@@ -1302,41 +1351,46 @@ const SceneViewport = React.memo(function SceneViewport({
       } else {
         coopBeam.group.visible = false;
       }
+      t.experimentLayer?.update(presentExperiment, models, mode === 'OBSERVE');
       const pairVisible = pair && sd && Number.isFinite(pair.distance_3d_m)
         && visualStates.ugv_01?.scene_id === sd.scene_id && visualStates.ugv_02?.scene_id === sd.scene_id;
-      if (pairVisible) {
-        ugv.beamAnchor.getWorldPosition(tmpBeamStart);
-        models.ugv_02.beamAnchor.getWorldPosition(tmpPairEnd);
-        // 波束颜色按链路等级（优绿 / 中黄 / 差红），NLoS 强制红色虚线；
-        // 中点浮标写主信号 SNR + 等级。
-        const isNlos = pair.los_status === 'NLoS';
-        const gradeColor = pair.link_grade === '中' ? 0xf59e0b : pair.link_grade === '差' ? 0xef4444 : 0x10b981;
-        const beamMode = isNlos ? 'WARN' : pair.is_aligned ? 'LOCKED' : 'ALIGNING';
-        // 中点浮标写主信号 SNR + 等级（2026-12-10：速率恒撞 100 Mbps 封顶，
-        // 不再用速率作主信号；速率已封顶，看 SNR）。
-        const snrText = pair.snr_db == null ? '—' : `${pair.snr_db.toFixed(0)}`;
-        const gradeText = pair.link_grade || '—';
-        pairBeam.update(tmpBeamStart.toArray(), tmpPairEnd.toArray(), pair.distance_3d_m, beamMode, {
-          colorHex: isNlos ? 0xef4444 : pair.is_aligned ? gradeColor : 0xf59e0b,
-          dashed: isNlos || !pair.is_aligned,
-          label: isNlos
-            ? `NLoS · SNR ${snrText} dB · ${gradeText}`
-            : `${pair.distance_3d_m.toFixed(1)} m · SNR ${snrText} dB · ${gradeText}`,
-        });
-        pairBeam.setBadgeVisible(mode === '3D' || mode === '2D');
-        const length = Math.min(pair.distance_3d_m * 0.3, 2.2);
-        pairBeam.cones.forEach((cone, index) => {
-          cone.visible = mode !== '2D' && length > 0;
-          if (!cone.visible) return;
-          cone.position.copy(index === 0 ? tmpBeamStart : tmpPairEnd);
-          pairAnchors[index].getWorldQuaternion(cone.quaternion);
-          cone.scale.setScalar(length);
+      let blockers = [];
+      if (inSeries) {
+        const links = presentExperiment?.links ?? [];
+        const endpoints = presentExperiment?.endpoints ?? [];
+        [pairBeam, relayBeam].forEach((beam, i) => {
+          const link = links[i];
+          if (!link || !t.experimentLayer) {
+            beam.group.visible = false;
+            return;
+          }
+          const from = endpoints.find(end => end.key === link.tx);
+          const to = endpoints.find(end => end.key === link.rx);
+          if (!from || !to) {
+            beam.group.visible = false;
+            return;
+          }
+          const startAnchor = t.experimentLayer.anchor(from, models);
+          const endAnchor = t.experimentLayer.anchor(to, models);
+          const getPosition = (anchor, point, out) => anchor?.getWorldPosition(out)
+            ?? out.set(point[0], point[2] + point[3], point[1]);
+          getPosition(startAnchor, from.point, tmpBeamStart);
+          getPosition(endAnchor, to.point, tmpPairEnd);
+          const strength = presentExperiment.relayHop == null || presentExperiment.relayHop === i ? 1 : 0.26;
+          updatePairBeam(beam, link, [startAnchor, endAnchor], tmpBeamStart, tmpPairEnd, mode, strength);
+          if (link.blockers?.length) blockers.push(...link.blockers);
         });
       } else {
-        pairBeam.group.visible = false;
+        relayBeam.group.visible = false;
+        if (pairVisible) {
+          pairAnchors[0].getWorldPosition(tmpBeamStart);
+          pairAnchors[1].getWorldPosition(tmpPairEnd);
+          updatePairBeam(pairBeam, pair, pairAnchors, tmpBeamStart, tmpPairEnd, mode);
+          blockers = pair.blockers || [];
+        } else {
+          pairBeam.group.visible = false;
+        }
       }
-      // 遮挡交点标记：后端 blockers 明细驱动，LoS（空列表）自动消失。
-      const blockers = pairVisible ? (pair.blockers || []) : [];
       t.blockerMarkers?.forEach((marker, i) => {
         if (i < blockers.length) marker.update(blockers[i], now, mode === '2D' ? orthoCam : perspCam);
         else marker.hide();
@@ -1395,7 +1449,6 @@ const SceneViewport = React.memo(function SceneViewport({
         }
       }
 
-      t.experimentLayer?.update(presentExperiment, models, mode === 'OBSERVE');
       const activeId = TERMINALS[selId] ? selId : 'ugv_01';
       const stand = presentExperiment?.endpoints.find(end => end.key === 'b');
       const standPose = stand && !Object.keys(rawTel || {}).length
@@ -1518,16 +1571,17 @@ const SceneViewport = React.memo(function SceneViewport({
       // 顶部避让：.hud-link-tag 用 translate(-50%,-100%) 贴在终端头顶，终端靠近
       // 画面顶部时标签会飘进左上角按钮条（.hud-top-left）；量出按钮条在视口内的
       // 实际范围，标签与其横向重叠时下压到按钮条底部之下，不重叠时不干预。
-      const hudBarEl = container.querySelector('.hud-top-left');
-      let hudBar = null;
-      if (hudBarEl) {
-        const cRect = container.getBoundingClientRect();
-        const bRect = hudBarEl.getBoundingClientRect();
-        hudBar = {
-          left: bRect.left - cRect.left,
-          right: bRect.right - cRect.left,
-          bottom: bRect.bottom - cRect.top,
-        };
+      if (showLinkHud && (hudTextDue || !hudBar)) {
+        const hudBarEl = container.querySelector('.hud-top-left');
+        if (hudBarEl) {
+          const cRect = container.getBoundingClientRect();
+          const bRect = hudBarEl.getBoundingClientRect();
+          hudBar = {
+            left: bRect.left - cRect.left,
+            right: bRect.right - cRect.left,
+            bottom: bRect.bottom - cRect.top,
+          };
+        }
       }
       // 精修：双端重复 SNR 浮标合并为射线中点单浮标（LoS/NLoS + SNR + 等级）。
       {
@@ -1542,8 +1596,8 @@ const SceneViewport = React.memo(function SceneViewport({
             Math.max(v1.lift_height || 0.8, v2.lift_height || 0.8) + 1.0,
             (v1.pose.y + v2.pose.y) / 2);
           tmpHudPos.project(camera);
-          const w = container.clientWidth;
-          const h = container.clientHeight;
+          const w = viewportWidth;
+          const h = viewportHeight;
           const x = (tmpHudPos.x * 0.5 + 0.5) * w;
           let y = (-tmpHudPos.y * 0.5 + 0.5) * h;
           if (tmpHudPos.z > 1 || tmpHudPos.z < -1 || x < -60 || x > w + 60 || y < -24 || y > h + 24) {
@@ -1579,8 +1633,8 @@ const SceneViewport = React.memo(function SceneViewport({
         }
         tmpHudPos.set(room.x, 0.05, room.z);
         tmpHudPos.project(camera);
-        const w = container.clientWidth;
-        const h = container.clientHeight;
+        const w = viewportWidth;
+        const h = viewportHeight;
         const x = (tmpHudPos.x * 0.5 + 0.5) * w;
         const y = (-tmpHudPos.y * 0.5 + 0.5) * h;
         if (x < 0 || x > w || y < 0 || y > h) {
@@ -1601,8 +1655,8 @@ const SceneViewport = React.memo(function SceneViewport({
         }
         tmpHudPos.set(wp.x, 0.05, wp.z);
         tmpHudPos.project(camera);
-        const w = container.clientWidth;
-        const h = container.clientHeight;
+        const w = viewportWidth;
+        const h = viewportHeight;
         const x = (tmpHudPos.x * 0.5 + 0.5) * w;
         const y = (-tmpHudPos.y * 0.5 + 0.5) * h;
         if (x < 0 || x > w || y < 0 || y > h) {
@@ -1701,7 +1755,7 @@ const SceneViewport = React.memo(function SceneViewport({
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('wheel', handleWheel);
       controls.dispose();
-      for (const group of [sceneHolder, obstacleGroup, pathGroup, draftGroup, experimentGroup]) {
+      for (const group of [sceneHolder, obstacleGroup, pathGroup, draftGroup, experimentGroup, linkGroup]) {
         disposeGroup(group);
       }
       disposeSceneTextures(textures);
@@ -1764,18 +1818,17 @@ const SceneViewport = React.memo(function SceneViewport({
 
   useEffect(() => {
     const t = threeRef.current;
-    if (!t) return undefined;
-    t.sceneHolder.traverse(obj => {
-      if (obj.userData.surveyStation) obj.visible = !seriesActive;
+    if (!t?.staticScene || !labData || sceneData?.scene_id !== labData.scene) return undefined;
+    const layer = createExperimentLayer(t.experimentGroup, labData, {
+      textures: t.textures,
+      surveyStations: t.staticScene.surveyStations,
     });
-    if (!labData) return undefined;
-    const layer = createExperimentLayer(t.experimentGroup, labData);
     t.experimentLayer = layer;
     return () => {
       t.experimentLayer = null;
-      layer.dispose();
+      layer.dispose(t.models);
     };
-  }, [sceneData, labData, seriesActive]);
+  }, [sceneData, labData]);
 
   // Camera framing & smooth scene transition
   useEffect(() => {

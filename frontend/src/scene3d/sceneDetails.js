@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BENCH_WOOD, BENCH_FRAME, drawWorkbench, drawStorageRack } from './fixtureAssets';
 
 function makeCanvasSign(text, bg, fg = '#f8fafc', w = 256, h = 72) {
   const canvas = document.createElement('canvas');
@@ -29,6 +30,8 @@ function createBatcher(root) {
       transparent: true, opacity: 0.38, depthWrite: false,
     }),
     wood: new THREE.MeshStandardMaterial({ color: 0x9b866d, roughness: 0.74 }),
+    benchWood: new THREE.MeshStandardMaterial(BENCH_WOOD),
+    benchFrame: new THREE.MeshStandardMaterial(BENCH_FRAME),
     curb: new THREE.MeshStandardMaterial({ color: 0x8f9aa4, roughness: 0.85 }),
     stripe: new THREE.MeshStandardMaterial({ color: 0xe6edf3, roughness: 0.72 }),
     yellow: new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.56 }),
@@ -336,10 +339,110 @@ function addCampusMixedDetails(sceneJson, getFloorGroup) {
   }];
 }
 
+function addExperimentSceneDetails(scene, floor) {
+  const group = new THREE.Group();
+  group.name = 'SceneFittings';
+  group.userData.detail = true;
+  floor.add(group);
+  const batch = createBatcher(group);
+  const box = (finish, x, y, z, w, h, d) => batch.add(group, finish, x, y, z, w, h, d);
+  const strip = (finish, x, z, w, d) => box(finish, x, .019, z, w, .008, d);
+
+  if (scene.scene_id === 'fluid_lab') {
+    for (const side of [-1, 1]) {
+      // Benches against the perimeter, out of the radio and survey aisles.
+      const x = 7.5 + 2.4 * side;
+      drawWorkbench((finish, ...part) => box(finish === 'wood' ? 'benchWood' : 'benchFrame', ...part),
+        x, 0, 9.28, 1.18, .52, .87);
+      for (let i = 0; i < 3; i++) {
+        box('darkSteel', x, .95 + i * .11, 9.25, .55, .09, .28);
+        box('lampGlow', x + .19, .95 + i * .11, 9.103, .035, .02, .008);
+      }
+    }
+    for (const part of scene.structures.filter(s => s.label?.startsWith('屏蔽区'))) {
+      const alongX = part.w > part.h;
+      for (let d = .18; d < Math.max(part.w, part.h); d += .41) {
+        box('darkSteel', alongX ? part.x + d : part.x + part.w / 2, 1.12,
+          alongX ? part.y + part.h / 2 : part.y + d,
+          alongX ? .037 : part.w + .014, 2.22, alongX ? part.h + .014 : .037);
+      }
+    }
+    for (let x = 11.7; x < 14.7; x += .25) strip('yellow', x, 7.32, .13, .12);
+    for (const p of scene.waypoints.filter(p => p.point_id !== 'S1' && p.point_id !== 'S2')) {
+      strip('stripe', p.x, p.y - .47, .8, .03);
+      strip('stripe', p.x, p.y + .47, .8, .03);
+      strip('stripe', p.x - .38, p.y, .03, .94);
+      strip('stripe', p.x + .38, p.y, .03, .94);
+    }
+  } else if (scene.scene_id === 'warehouse_racks') {
+    for (const row of scene.structures.filter(s => s.label?.startsWith('货架排'))) {
+      drawRack(batch, group, row.x + row.w / 2, row.y + row.h / 2, row.w, row.h, row.height_z);
+      for (const z of [row.y - .2, row.y + row.h + .2]) {
+        strip('yellow', row.x + row.w / 2, z, row.w, .067);
+      }
+    }
+  } else if (scene.scene_id === 'open_range') {
+    for (const z of [25, 75, 125]) {
+      for (const x of [20, 120, 200, 280]) {
+        for (const side of [-1, 1]) {
+          box('darkSteel', x, .31, z + side * 3.35, .10, .62, .10);
+          box('yellow', x, .58, z + side * 3.35, .13, .12, .13);
+        }
+      }
+    }
+    for (let x = 12; x < 290; x += 9) {
+      for (const z of [11, 139]) box('curb', x, .095, z, 2.4, .18, .21);
+    }
+  } else if (scene.scene_id === 'high_wall_partition') {
+    const partition = scene.structures.find(s => s.label?.startsWith('高墙隔断'));
+    for (const x of [partition.x, partition.x + partition.w]) {
+      for (let z = partition.y + .55; z < partition.y + partition.h; z += 1.4) {
+        box('steel', x, 1.87, z, .047, 3.74, .032);
+      }
+      box('yellow', x, .55, partition.y + partition.h - .05, .065, 1.1, .12);
+    }
+    for (const x of [13.9, 18.4]) for (let z = 13.05; z < 16.6; z += .34) strip('yellow', x, z, .09, .20);
+  } else if (scene.scene_id === 'occlusion_compare') {
+    for (const z of [4, 12.5]) {
+      for (let x = 4; x <= 36; x += 1.72) {
+        strip('stripe', x, z - 1.2, .9, .045);
+        strip('stripe', x, z + 1.2, .9, .045);
+      }
+    }
+  } else if (scene.scene_id === 'l_corridor') {
+    strip('stripe', 13.45, 5.92, 22.5, .08);
+    strip('stripe', 23.38, 13.2, .08, 14.5);
+    for (const z of [7.25, 10.8, 14.4, 18.1]) {
+      box('steel', 26.47, .92, z, .08, .075, 2.1);
+      box('darkSteel', 26.43, .81, z, .12, .12, .085);
+    }
+    for (let x = 22.9; x < 26.1; x += .3) strip('yellow', x, 5.95, .17, .13);
+  }
+  batch.flush();
+}
+
+function drawRack(batch, group, x, z, length, depth, height) {
+  const materials = { frame: 'darkSteel', guard: 'yellow', shelf: 'steel' };
+  drawStorageRack((finish, px, py, pz, ...size) =>
+    batch.add(group, materials[finish], x + px, py, z + pz, ...size), length, depth, height);
+}
+
+export function createSampleRack(length, depth, height) {
+  const root = new THREE.Group();
+  root.name = 'WarehouseRack';
+  const batch = createBatcher(root);
+  drawRack(batch, root, 0, 0, length, depth, height);
+  batch.flush();
+  return root;
+}
+
 export function addSceneDetails(sceneJson, getFloorGroup) {
   const id = sceneJson.scene_id;
   if (id === 'stairwell_2f') return addStairwellDetails(sceneJson, getFloorGroup);
   if (id === 'hybrid_building') return addHybridBuildingDetails(sceneJson, getFloorGroup);
   if (id === 'campus_mixed') return addCampusMixedDetails(sceneJson, getFloorGroup);
+  if (['fluid_lab', 'open_range', 'warehouse_racks', 'high_wall_partition', 'occlusion_compare', 'l_corridor'].includes(id)) {
+    addExperimentSceneDetails(sceneJson, getFloorGroup(0));
+  }
   return [];
 }

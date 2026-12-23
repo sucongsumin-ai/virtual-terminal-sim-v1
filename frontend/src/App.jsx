@@ -723,7 +723,8 @@ export default function App() {
   const [seriesSpeed, setSeriesSpeed] = useState(1);
   const lab = useSeriesExperiment(seriesSpeed, readOnly);
   const labActive = Boolean(lab.task);
-  const visibleScene = lab.scene ?? sceneData;
+  const visibleScene = lab.scene && lab.scene.scene_id !== sceneData?.scene_id
+    ? lab.scene : sceneData;
   const labFrame = useMemo(() => experimentFrame(lab.data, lab.index, lab.playing, telemetry),
     [lab.data, lab.index, lab.playing, telemetry]);
   const initialLabTerminal = useMemo(() => {
@@ -803,6 +804,7 @@ export default function App() {
           seriesActive={labActive}
           labData={lab.data}
           labFrame={labFrame}
+          labClock={lab.clock}
           labPlaying={lab.playing}
           liveTelemetryRef={liveTelemetryRef}
           subscribeTelemetry={subscribeTelemetry}

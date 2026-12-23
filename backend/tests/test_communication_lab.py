@@ -50,6 +50,16 @@ def test_all_tasks(scenes):
             last = f["time"]
             assert len(f["values"]) == len(t["metrics"])
             assert all(v is None or math.isfinite(v) for v in f["values"])
+            assert [(link["tx"], link["rx"]) for link in f["links"]] == (
+                [("a", "r"), ("r", "b")] if f.get("r") else [("a", "b")]
+            )
+            for link in f["links"]:
+                assert math.isfinite(link["snr_db"])
+                assert link["link_grade"] in ("优", "中", "差")
+                assert link["distance_3d_m"] == pytest.approx(
+                    math.dist(f[link["tx"]][:2] + [sum(f[link["tx"]][2:4])],
+                              f[link["rx"]][:2] + [sum(f[link["rx"]][2:4])]), abs=.001
+                )
         assert all(
             any(f["values"][i] is not None for f in result["frames"])
             for i in range(len(t["metrics"]))

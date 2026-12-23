@@ -245,6 +245,7 @@ function getPhasedArrayTexture() {
   sharedArrayTex = new THREE.CanvasTexture(c);
   sharedArrayTex.colorSpace = THREE.SRGBColorSpace;
   sharedArrayTex.anisotropy = 4;
+  sharedArrayTex.userData.sceneShared = true;
   return sharedArrayTex;
 }
 
@@ -259,7 +260,99 @@ export function terminalModel(id, role = id === 'ugv_01' ? 'tx' : 'rx') {
   model.root.name = id;
   model.root.userData.device = id;
   if (model.beamAnchor) model.beamAnchor.parent.userData.device = 'ant_' + role;
+  if (isUgv) model.root.getObjectByName('USRP_B210').userData.device = role;
   return model;
+}
+
+export function createB210() {
+  const root = new THREE.Group();
+  const matUsrpBlue = matStd(0x1d4e89, 0.38, 0.32);
+  const matAlum = matStd(0xc4cfd9, 0.3, 0.68);
+  const matStatusGreen = matStd(0x16a34a, 0.25, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.8 });
+  addMesh(root, new RoundedBoxGeometry(0.18, 0.048, 0.15, 2, 0.008), matUsrpBlue, [0, 0, 0]).name = 'USRP_B210';
+  addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [0.095, 0.002, -0.035], [0, 0, Math.PI / 2], false);
+  addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [0.095, 0.002, 0.03], [0, 0, Math.PI / 2], false);
+  addMesh(root, new THREE.SphereGeometry(0.007, 8, 8), matStatusGreen, [0.092, 0.016, 0], [0, 0, 0], false);
+  return root;
+}
+
+export function createDogRadioMount() {
+  const root = new THREE.Group();
+  root.name = 'RobotPayloadSaddle';
+  const aluminum = matStd(0xc4cfd9, .3, .68);
+  const frame = matStd(0x2d3744, .5, .38);
+  addMesh(root, new RoundedBoxGeometry(.23, .022, .23, 2, .008), frame, [0, .013, 0]);
+  addMesh(root, new THREE.CylinderGeometry(.04, .048, .02, 16), aluminum, [0, .032, 0]);
+  const screw = new THREE.CylinderGeometry(.008, .008, .006, 8);
+  for (const x of [-.083, .083]) {
+    for (const z of [-.082, .082]) addMesh(root, screw, aluminum, [x, .025, z], [0, 0, 0], false);
+  }
+  return root;
+}
+
+export function createArrayPanel() {
+  // Rectangular Phased-Array Panel: Width=0.46m (along Z), Height=0.36m (along Y), Thickness=0.035m (along X)
+  const pitchGroup = new THREE.Group();
+  const matAlum = matStd(0xc4cfd9, 0.3, 0.68);
+  const matAlumDark = matStd(0x7c8a99, 0.38, 0.58);
+  const matDarkFrame = matStd(0x2d3744, 0.5, 0.38);
+  const matAmberLed = matStd(0xfbbf24, 0.22, 0.1, { emissive: 0xf59e0b, emissiveIntensity: 0.85 });
+  const matArrayFront = new THREE.MeshStandardMaterial({
+    map: getPhasedArrayTexture(),
+    roughness: 0.26,
+    metalness: 0.38,
+    emissive: 0x0c4a6e,
+    emissiveIntensity: 0.28,
+  });
+  const panelW = 0.46;
+  const panelH = 0.36;
+  const panelT = 0.035;
+  addMesh(pitchGroup, new RoundedBoxGeometry(panelT, panelH, panelW, 2, 0.008), matAlum, [0, 0, 0]).name = 'PhasedArrayPanel';
+  const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(panelW - 0.024, panelH - 0.024), matArrayFront);
+  frontFace.rotation.y = Math.PI / 2;
+  frontFace.position.set(panelT / 2 + 0.002, 0, 0);
+  pitchGroup.add(frontFace);
+  addMesh(pitchGroup, new THREE.SphereGeometry(0.012, 10, 10), matAmberLed, [panelT / 2 + 0.005, 0, 0], [0, 0, 0], false);
+
+  // Back structural face (-X): light silver-gray aluminum plate + reinforcing ribs + RF feed box
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.006, panelH - 0.024, panelW - 0.024), matAlum, [-panelT / 2 - 0.002, 0, 0]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, 0.022, panelW - 0.03), matAlumDark, [-panelT / 2 - 0.008, 0.09, 0]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, 0.022, panelW - 0.03), matAlumDark, [-panelT / 2 - 0.008, -0.09, 0]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, panelH - 0.03, 0.022), matAlumDark, [-panelT / 2 - 0.008, 0, 0.11]);
+  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, panelH - 0.03, 0.022), matAlumDark, [-panelT / 2 - 0.008, 0, -0.11]);
+  addMesh(pitchGroup, new RoundedBoxGeometry(0.028, 0.11, 0.13, 2, 0.006), matDarkFrame, [-panelT / 2 - 0.016, 0, 0]);
+
+  // Exact beam anchor at the center of the front radiating face
+  const beamAnchor = new THREE.Object3D();
+  beamAnchor.userData.exportExclude = true;
+  beamAnchor.position.copy(frontFace.position);
+  pitchGroup.add(beamAnchor);
+
+  let marker;
+  const setState = (state, phase) => {
+    if (!Number.isInteger(state)) {
+      if (marker) marker.visible = false;
+      return;
+    }
+    if (!marker) {
+      marker = new THREE.Group();
+      marker.name = 'SimulatedActiveArrayElement';
+      marker.userData.exportExclude = true;
+      const geometry = new THREE.RingGeometry(0.013, 0.021, 20).rotateY(Math.PI / 2);
+      const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, depthWrite: false });
+      for (const x of [panelT / 2 + .004, -panelT / 2 - .038]) {
+        const face = new THREE.Mesh(geometry, material);
+        face.position.x = x;
+        marker.add(face);
+      }
+      pitchGroup.add(marker);
+    }
+    const slot = ((state - 1) % 48 + 48) % 48;
+    marker.position.set(0, 0.127 - Math.floor(slot / 8) * 0.051, -0.174 + (slot % 8) * 0.05);
+    marker.children[0].material.color.setHex(phase === '稳定' ? 0x15e0b2 : 0xffb52b);
+    marker.visible = true;
+  };
+  return { root: pitchGroup, beamAnchor, setState };
 }
 
 export function createUgvModel(terminalId, accentColor) {
@@ -301,14 +394,7 @@ export function createUgvModel(terminalId, accentColor) {
   // 残留：USRP 状态灯材质色统一成电量绿 #16a34a（原亮绿 0x4ade80），
   // 只改材质色，发光色/发光强度/其他参数不变。
   const matStatusGreen = matStd(0x16a34a, 0.25, 0.1, { emissive: 0x22c55e, emissiveIntensity: 0.8 });
-  const matUsrpBlue = matStd(0x1d4e89, 0.38, 0.32);
-  const matArrayFront = new THREE.MeshStandardMaterial({
-    map: getPhasedArrayTexture(),
-    roughness: 0.26,
-    metalness: 0.38,
-    emissive: 0x0c4a6e,
-    emissiveIntensity: 0.28,
-  });
+
 
   // =========================================================================
   // 1. 1:1 AgileX UMR Chassis (STEP B-rep: 0.822m x 0.520m x 0.466m, clearance=0.11m)
@@ -449,10 +535,9 @@ export function createUgvModel(terminalId, accentColor) {
     addMesh(root, new THREE.BoxGeometry(0.17, 0.008, 0.012), matAlum, [-0.21, 0.604, -0.2 + i * 0.026], [0, 0, 0], false);
   }
   // USRP RF Box (rear-right, blue chassis + dual SMA ports + green LED, max y <= 0.602m)
-  addMesh(root, new RoundedBoxGeometry(0.18, 0.048, 0.15, 2, 0.008), matUsrpBlue, [-0.21, 0.572, 0.2]).name = 'USRP_B210';
-  addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [-0.115, 0.574, 0.165], [0, 0, Math.PI / 2], false);
-  addMesh(root, new THREE.CylinderGeometry(0.006, 0.006, 0.02, 8), matAlum, [-0.115, 0.574, 0.23], [0, 0, Math.PI / 2], false);
-  addMesh(root, new THREE.SphereGeometry(0.007, 8, 8), matStatusGreen, [-0.118, 0.588, 0.2], [0, 0, 0], false);
+  const radio = createB210();
+  radio.position.set(-0.21, 0.572, 0.2);
+  root.add(radio);
   // Low-profile Battery Pack (rear center, max y <= 0.608m)
   addMesh(root, new RoundedBoxGeometry(0.14, 0.058, 0.22, 2, 0.012), matCharcoal, [-0.25, 0.577, 0]).name = 'BatteryPack';
   addMesh(root, new RoundedBoxGeometry(0.014, 0.014, 0.1, 1, 0.004), matStatusGreen, [-0.322, 0.585, 0], [0, 0, 0], false);
@@ -518,30 +603,9 @@ export function createUgvModel(terminalId, accentColor) {
   pitchGroup.position.set(0, turntableOffsetBelowCenter, 0);
   yawTurntable.add(pitchGroup);
 
-  // Rectangular Phased-Array Panel: Width=0.46m (along Z), Height=0.36m (along Y), Thickness=0.035m (along X)
-  const panelW = 0.46;
-  const panelH = 0.36;
-  const panelT = 0.035;
-  addMesh(pitchGroup, new RoundedBoxGeometry(panelT, panelH, panelW, 2, 0.008), matAlum, [0, 0, 0]).name = 'PhasedArrayPanel';
-  const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(panelW - 0.024, panelH - 0.024), matArrayFront);
-  frontFace.rotation.y = Math.PI / 2;
-  frontFace.position.set(panelT / 2 + 0.002, 0, 0);
-  pitchGroup.add(frontFace);
-  addMesh(pitchGroup, new THREE.SphereGeometry(0.012, 10, 10), matAmberLed, [panelT / 2 + 0.005, 0, 0], [0, 0, 0], false);
-
-  // Back structural face (-X): light silver-gray aluminum plate + reinforcing ribs + RF feed box
-  addMesh(pitchGroup, new THREE.BoxGeometry(0.006, panelH - 0.024, panelW - 0.024), matAlum, [-panelT / 2 - 0.002, 0, 0]);
-  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, 0.022, panelW - 0.03), matAlumDark, [-panelT / 2 - 0.008, 0.09, 0]);
-  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, 0.022, panelW - 0.03), matAlumDark, [-panelT / 2 - 0.008, -0.09, 0]);
-  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, panelH - 0.03, 0.022), matAlumDark, [-panelT / 2 - 0.008, 0, 0.11]);
-  addMesh(pitchGroup, new THREE.BoxGeometry(0.014, panelH - 0.03, 0.022), matAlumDark, [-panelT / 2 - 0.008, 0, -0.11]);
-  addMesh(pitchGroup, new RoundedBoxGeometry(0.028, 0.11, 0.13, 2, 0.006), matDarkFrame, [-panelT / 2 - 0.016, 0, 0]);
-
-  // Exact beam anchor at the center of the front radiating face
-  const beamAnchor = new THREE.Object3D();
-  beamAnchor.userData.exportExclude = true;
-  beamAnchor.position.copy(frontFace.position);
-  pitchGroup.add(beamAnchor);
+  const panel = createArrayPanel();
+  pitchGroup.add(panel.root);
+  const { beamAnchor } = panel;
 
   // Directional RF Beam Cone + Center Boresight Axis (for Scan -> Align -> Lock feedback)
   const beamConeLen = 1.85;
@@ -700,7 +764,7 @@ export function createUgvModel(terminalId, accentColor) {
     tag.update(t.terminal_id, t.task_state, t.battery_pct, accentColor);
   };
 
-  return { root, beamAnchor, applyTelemetry, chassisReady };
+  return { root, beamAnchor, applyTelemetry, chassisReady, setArrayState: panel.setState };
 }
 
 export function createDogModel() {
@@ -717,6 +781,9 @@ export function createDogModel() {
 
   const body = new THREE.Group();
   root.add(body);
+  const payloadMount = new THREE.Object3D();
+  payloadMount.position.set(-.11, .17, 0);
+  body.add(payloadMount);
 
   const matYellow = matStd(0xefa21e, 0.38, 0.2);
   const matGraphite = matStd(0x1f2832, 0.56, 0.26);
@@ -847,13 +914,10 @@ export function createDogModel() {
     const baseBend = crouching ? 1.04 : 0.34;
     const standBodyY = Math.abs(hipOffsetY) + (L1 + L2) * Math.cos(baseBend) + footR;
 
-    if (tilting) {
-      body.position.y = standBodyY - 0.055;
-    } else if (walking) {
-      body.position.y = standBodyY + Math.abs(Math.sin(smoothPhase)) * 0.022;
-    } else {
-      body.position.y = standBodyY;
-    }
+    const bodyY = tilting ? standBodyY - 0.055
+      : walking ? standBodyY + Math.abs(Math.sin(smoothPhase)) * 0.022 : standBodyY;
+    const blend = t.extra?.series_pose && dt > 0 ? 1 - Math.exp(-dt * 14) : 1;
+    body.position.y = THREE.MathUtils.lerp(body.position.y, bodyY, blend);
 
     for (const leg of legs) {
       const s = walking ? Math.sin(smoothPhase + leg.phase) : 0;
@@ -867,13 +931,14 @@ export function createDogModel() {
       }
 
       const strideAngle = walking ? s * (climbing ? 0.38 : 0.3) : 0;
-      leg.hip.rotation.z = -leg.end * bend + strideAngle;
-      leg.knee.rotation.z = leg.end * 2 * bend - swingLift * (climbing ? 0.22 : 0.12) * leg.end;
+      leg.hip.rotation.z = THREE.MathUtils.lerp(leg.hip.rotation.z, -leg.end * bend + strideAngle, blend);
+      leg.knee.rotation.z = THREE.MathUtils.lerp(leg.knee.rotation.z,
+        leg.end * 2 * bend - swingLift * (climbing ? 0.22 : 0.12) * leg.end, blend);
     }
 
     tag.sprite.position.y = body.position.y + 0.74;
     tag.update(t.terminal_id, t.task_state, t.battery_pct, '#d97706');
   };
 
-  return { root, applyTelemetry };
+  return { root, applyTelemetry, payloadMount };
 }

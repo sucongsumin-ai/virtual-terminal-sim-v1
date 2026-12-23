@@ -116,6 +116,14 @@ def nlos_extra_loss_db(wall_count, config) -> float:
     return min(first + per_extra * (wall_count - 1), cap)
 
 
+def snr_grade(snr_db, good, fair):
+    if snr_db >= good:
+        return "优"
+    if snr_db >= fair:
+        return "中"
+    return "差"
+
+
 def compute_link(
     distance_m: float,
     angle_error_a_deg: Optional[float],
@@ -156,12 +164,7 @@ def compute_link(
     # 等级改由 SNR 定，不由速率定（阈值见 link_config.json，假设值）。
     grade_good = cfg.get("grade_snr_good_db", 60)
     grade_fair = cfg.get("grade_snr_fair_db", 40)
-    if snr_db >= grade_good:
-        link_grade = "优"
-    elif snr_db >= grade_fair:
-        link_grade = "中"
-    else:
-        link_grade = "差"
+    link_grade = snr_grade(snr_db, grade_good, grade_fair)
 
     # 旧五字段数值与舍入不变；以下分解量由本计算过程直接输出（第 8 步），
     # 前端只展示、不重复实现公式。总路损含遮挡附加：

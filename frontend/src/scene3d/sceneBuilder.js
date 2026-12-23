@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { applyBoxFinish } from './sceneMaterials';
 import { addCorridorDetails, isCorridorDetail } from './corridorArchitecture';
-import { addSceneDetails } from './sceneDetails';
+import { addSceneDetails, createSampleRack } from './sceneDetails';
+import { createArrayPanel, createB210, createDogRadioMount } from './robotModels';
+import { BENCH_WOOD, BENCH_FRAME, drawWorkbench } from './fixtureAssets';
 
 const TERRAIN_COLORS_2D = {
   FLAT_ROAD: 0xe6e8e3,
@@ -102,6 +104,88 @@ function addBoxWithEdges(parent, w, h, d, color, opacity = 1.0, edgeColor = 0x7b
   mesh.add(line);
   parent.add(mesh);
   return mesh;
+}
+
+function addGlassAssembly(parent, { x, y, z, w, d, height, cutHeight }, textures) {
+  const alongX = w > d;
+  const trim = Math.min(0.085, Math.max(w, d) / 5, cutHeight / 4);
+  const glass = addBoxWithEdges(parent, w, height, d, 0x99c7da, 0.62, 0x297b9e);
+  glass.name = 'GlassDoor';
+  glass.material.dispose();
+  glass.material = new THREE.MeshPhysicalMaterial({
+    color: 0xa9d0de, metalness: 0.06, roughness: 0.2, clearcoat: 0.65,
+    clearcoatRoughness: 0.2, transparent: true, opacity: 0.43, depthWrite: false,
+  });
+  glass.position.set(x, z + height / 2, y);
+  glass.receiveShadow = false;
+  applyBoxFinish(glass, textures.glass);
+  mapColor(glass, 0x91c4dc);
+  const jambs = [-1, 1].map((side) => {
+    const offset = side * ((alongX ? w : d) - trim) / 2;
+    const jamb = addBoxWithEdges(parent, alongX ? trim : w + 0.03, height, alongX ? d + 0.03 : trim, 0x60717c);
+    jamb.position.set(x + (alongX ? offset : 0), z + height / 2, y + (alongX ? 0 : offset));
+    jamb.material.metalness = 0.64;
+    applyBoxFinish(jamb, textures.metal);
+    jamb.userData.detail = true;
+    return jamb;
+  });
+  const lintel = addBoxWithEdges(parent, w + 0.02, trim, d + 0.02, 0x61727c);
+  lintel.position.set(x, z + height - trim / 2, y);
+  lintel.material.metalness = 0.64;
+  lintel.userData.detail = true;
+  applyBoxFinish(lintel, textures.metal);
+  return { glass, jambs, lintel, alongX, trim };
+}
+
+function addWallSurface(parent, w, height, d, finish) {
+  const wall = addBoxWithEdges(parent, w, height, d, 0xe8e1d7, 1, 0x8897a3);
+  applyBoxFinish(wall, finish);
+  return wall;
+}
+
+export function createMaterialSamples(root, textures) {
+  const length = 2.4, height = 2.6;
+  const glass = new THREE.Group();
+  glass.name = 'GlassTestPartition';
+  // Use the same glazing and silver jambs as the existing scene glass doors.
+  const glazing = addGlassAssembly(glass, { x: 0, y: 0, z: .07, w: .045, d: length,
+    height: height - .07, cutHeight: height }, textures);
+  glazing.glass.scale.x = .35;
+  for (const z of [-1.04, 1.04]) {
+    const foot = addBoxWithEdges(glass, .49, .065, .17, 0x515c61);
+    foot.position.set(0, .033, z);
+    applyBoxFinish(foot, textures.metal);
+  }
+  const brace = addBoxWithEdges(glass, .067, .063, length, 0x61727c);
+  brace.position.y = .082;
+  applyBoxFinish(brace, textures.metal);
+
+  const concrete = new THREE.Group();
+  concrete.name = 'ConcreteTestWall';
+  const wall = addWallSurface(concrete, .15, height - .13, length, textures.concrete);
+  wall.position.y = (height + .13) / 2;
+  wall.material.color.setHex(0xc4c2b9);
+  const plinth = addBoxWithEdges(concrete, .37, .13, length + .12, 0x515c61);
+  plinth.position.y = .065;
+  applyBoxFinish(plinth, textures.metal);
+
+  const rack = createSampleRack(length, .44, height);
+  rack.rotation.y = Math.PI / 2;
+  for (const mesh of [glass, concrete, rack]) {
+    mesh.position.set(7.5, 0, 5);
+    mesh.visible = false;
+    root.add(mesh);
+  }
+  const samples = [null, glass, concrete, rack];
+  return {
+    select(material) {
+      for (const mesh of [glass, concrete, rack]) mesh.visible = mesh === samples[material];
+    },
+  };
+}
+
+export function waypointRingGeometry(scale = 1) {
+  return new THREE.RingGeometry(.24 * scale, .4 * scale, 24);
 }
 
 function buildSlopedRamp(zone, parent, finish) {
@@ -279,35 +363,65 @@ export function createSurveyRadio({ text, role, stand = true, lab = true, labelS
   const payload = new THREE.Group();
   root.add(mast, payload);
   if (stand) surveyBox(root, 0, 0, 0, .46, .42, .09, 0x263d50);
-  if (stand) surveyBox(mast, 0, 0, 0, .065, .065, 1, 0xa6b6bf);
-  const panel = surveyBox(payload, 0, 0, -.22, .09, .38, .44, 0x117b83);
-  panel.userData.device = role && 'ant_' + role;
-  if (lab) {
-    surveyBox(payload, 0, 0, -.56, .58, .45, .06, 0x344d5d);
-    const radio = surveyBox(payload, 0, 0, -.50, .28, .22, .09, 0xbcc7cc);
-    radio.userData.device = role;
-    const socket = surveyBox(payload, 0, -.117, -.48, .19, .015, .035, 0x143a53);
-    socket.userData.device = role;
-    const stripe = surveyBox(payload, 0, 0, -.04, .115, .32, .035, 0x61e1c6);
-    stripe.userData.device = role && 'ant_' + role;
+  surveyBox(mast, 0, 0, 0, stand ? .065 : .042, stand ? .065 : .042, 1, 0xa6b6bf);
+  const saddle = stand ? null : createDogRadioMount();
+  if (saddle) root.add(saddle);
+  const tilt = new THREE.Group();
+  payload.add(tilt);
+  const surveyPanel = lab ? null : surveyBox(payload, 0, 0, -.22, .09, .38, .44, 0x117b83);
+  const instrumentTray = new THREE.Group();
+  payload.add(instrumentTray);
+  let panel = null;
+  let radio = null;
+  let detailed = lab;
+  function addInstruments() {
+    if (panel) return;
+    panel = createArrayPanel();
+    tilt.add(panel.root);
+    surveyBox(instrumentTray, 0, 0, -.28, .44, .39, .035, 0x344d5d);
+    surveyBox(instrumentTray, 0, 0, -.23, .085, .085, .19, 0x687684);
+    radio = createB210();
+    radio.position.set(-.11, -.22, .09);
+    instrumentTray.add(radio);
+  }
+  function setExperimentMode(enabled) {
+    detailed = lab || enabled;
+    if (detailed) addInstruments();
+    tilt.visible = instrumentTray.visible = detailed;
+    if (surveyPanel) surveyPanel.visible = !detailed;
   }
   const label = makeLabelSprite(text, 'rgba(8,91,102,.93)');
   label.scale.set(labelSize, labelSize / 4, 1);
   root.add(label);
-  function setPose(height, azimuth = 0) {
-    mast.position.y = .09;
-    mast.scale.y = Math.max(.1, height - .09);
+  function setRole(next) {
+    if (panel) panel.root.userData.device = next ? 'ant_' + next : undefined;
+    if (radio) radio.userData.device = next;
+  }
+  function setPose(height, azimuth = 0, pitch = 0, mountHeight = 0) {
+    mast.position.y = stand ? .09 : mountHeight;
+    if (saddle) {
+      saddle.position.y = mountHeight;
+      height = Math.max(height, mountHeight + .29);
+    }
+    mast.scale.y = Math.max(.02, height - mast.position.y - (detailed ? .28 : 0));
     payload.position.y = height;
     payload.rotation.y = -azimuth;
+    tilt.rotation.z = pitch;
     label.position.y = height + .52;
   }
+  setExperimentMode(false);
+  setRole(role);
   setPose(1.2);
-  return { root, setPose, label };
+  return {
+    root, setPose, setRole, label, setExperimentMode,
+    get beamAnchor() { return panel?.beamAnchor; },
+    setArrayState(state, phase) { panel?.setState(state, phase); },
+  };
 }
 
 function addSurveyEquipment(scene, floor) {
   const spec = scene.survey;
-  if (!spec) return;
+  if (!spec) return [];
   const lab = scene.scene_id === 'fluid_lab';
   const range = scene.scene_id === 'open_range';
   const box = surveyBox;
@@ -317,6 +431,7 @@ function addSurveyEquipment(scene, floor) {
     tag.position.set(x, z, y);
     group.add(tag);
   }
+  const stations = [];
   for (const p of scene.waypoints.filter(w => spec.stations.includes(w.point_id))) {
     const g = floor(p.floor_idx ?? 0);
     const { x, y, z = 0 } = p;
@@ -326,8 +441,8 @@ function addSurveyEquipment(scene, floor) {
       labelSize: range ? 5 : 1.42,
     });
     station.root.position.set(x, z, y);
-    station.root.userData.surveyStation = true;
     g.add(station.root);
+    stations.push(Object.assign(station, { point: [x, y, z] }));
   }
   const g = floor(0);
   for (const p of spec.samples || []) {
@@ -348,13 +463,24 @@ function addSurveyEquipment(scene, floor) {
   if (lab) {
     box(g,7.5,5,.01,8.5,.14,.012,0x128c91);
     for (let x=4;x<12;x++) box(g,x,5,.026,.035,.35,.012,0x213f50);
-    box(g,7.5,9,.01,2.2,.75,.78,0x40546b);
-    box(g,7.5,9,.8,1.1,.1,.65,0x102c44);
-    box(g,7.5,8.94,.86,1,.02,.52,0x29999a);
+    drawWorkbench((finish, x, y, z, w, h, d) => {
+      const palette = finish === 'wood' ? BENCH_WOOD : BENCH_FRAME;
+      const part = addBoxWithEdges(g, w, h, d, palette.color);
+      part.position.set(x, y, z);
+      part.material.roughness = palette.roughness;
+    }, 7.5, 0, 9, 2.2, .75, .8);
+    const monitor = box(g, 7.5, 9.16, 1.02, .91, .075, .54, 0x102c44);
+    const display = box(g, 7.5, 9.115, 1.055, .81, .012, .46, 0x29999a);
+    const bracket = box(g, 7.5, 9.16, .8, .20, .17, .22, 0x38454a);
+    for (const part of [monitor, bracket]) part.material.metalness = .38;
+    display.material.emissive.setHex(0x0c4250);
+    box(g, 7.5, 8.83, .8, .53, .16, .03, 0x38454a);
+    for (let row = 0; row < 3; row++) box(g, 7.5, 8.78 + row * .043, .83, .46, .024, .006, 0xb6bfc5);
     label(g,'控制台',7.5,9,1.8,1.5);
     box(g,13.2,8.5,.015,2.9,2.4,.012,0x7b908f);
     label(g,'屏蔽测试区',13.2,8.5,1.4,2);
   }
+  return stations;
 }
 
 export function buildSceneGroup(sceneJson, textures) {
@@ -468,6 +594,10 @@ export function buildSceneGroup(sceneJson, textures) {
     }
 
     const cutHeight = Math.min(realH, type === 'building' ? 2.2 : 1.2);
+    if (sceneJson.scene_id === 'occlusion_compare' && st.label?.startsWith('短遮挡箱')) {
+      fg.add(buildObstacleMesh({ x: cx, y: cy, z, w, h, floor_idx: fIdx }, { height: realH, showLabel: false }));
+      continue;
+    }
     if (type === 'wall') {
       if (isCorridor && z >= 1.2) {
         const lintel = addBoxWithEdges(fg, w, realH, h, 0xe8e1d7);
@@ -478,14 +608,13 @@ export function buildSceneGroup(sceneJson, textures) {
       }
       const baseH = Math.min(isCorridor ? 0.12 : 0.13, cutHeight * 0.15);
       const capH = Math.min(0.045, cutHeight * 0.12);
-      const wall = addBoxWithEdges(fg, w, realH, h, 0xe8e1d7, 1, 0x8897a3);
+      const wall = addWallSurface(fg, w, realH, h, textures.paint);
       wall.userData.observeOccluder = true;
       const base = addBoxWithEdges(fg, w + 0.014, baseH, h + 0.014, 0x515c61);
       const cap = addBoxWithEdges(fg, w, capH, h, 0x74828d);
       wall.position.set(cx, z + realH / 2, cy);
       base.position.set(cx, z + baseH / 2, cy);
       cap.position.set(cx, z + cutHeight - capH / 2, cy);
-      applyBoxFinish(wall, textures.paint);
       applyBoxFinish(base, textures.metal);
       mapColor(wall, 0xe7dfcf);
       cap.userData.detail = base.userData.detail = true;
@@ -495,33 +624,8 @@ export function buildSceneGroup(sceneJson, textures) {
         resizeHeight(wall, height - (plan ? 0 : baseH), z + (plan ? 0 : baseH));
       });
     } else if (type === 'glass_door') {
-      const alongX = w > h;
-      const trim = Math.min(0.085, Math.max(w, h) / 5, cutHeight / 4);
-      const glass = addBoxWithEdges(fg, w, realH, h, 0x99c7da, 0.62, 0x297b9e);
-      glass.name = 'GlassDoor';
-      glass.material.dispose();
-      glass.material = new THREE.MeshPhysicalMaterial({
-        color: 0xa9d0de, metalness: 0.06, roughness: 0.2, clearcoat: 0.65,
-        clearcoatRoughness: 0.2, transparent: true, opacity: 0.43, depthWrite: false,
-      });
-      glass.position.set(cx, z + realH / 2, cy);
-      glass.receiveShadow = false;
-      applyBoxFinish(glass, textures.glass);
-      mapColor(glass, 0x91c4dc);
-      const jambs = [-1, 1].map((side) => {
-        const offset = side * ((alongX ? w : h) - trim) / 2;
-        const jamb = addBoxWithEdges(fg, alongX ? trim : w + 0.03, realH, alongX ? h + 0.03 : trim, 0x60717c);
-        jamb.position.set(cx + (alongX ? offset : 0), z + realH / 2, cy + (alongX ? 0 : offset));
-        jamb.material.metalness = 0.64;
-        applyBoxFinish(jamb, textures.metal);
-        jamb.userData.detail = true;
-        return jamb;
-      });
-      const lintel = addBoxWithEdges(fg, w + 0.02, trim, h + 0.02, 0x61727c);
-      lintel.position.set(cx, z + realH - trim / 2, cy);
-      lintel.material.metalness = 0.64;
-      lintel.userData.detail = true;
-      applyBoxFinish(lintel, textures.metal);
+      const { glass, jambs, lintel, alongX, trim } = addGlassAssembly(
+        fg, { x: cx, y: cy, z, w, d: h, height: realH, cutHeight }, textures);
       profiles.push((plan, cut) => {
         const height = cut ? cutHeight : realH;
         resizeHeight(glass, height, z);
@@ -593,7 +697,7 @@ export function buildSceneGroup(sceneJson, textures) {
     }
   }
 
-  addSurveyEquipment(sceneJson, getFloorGroup);
+  const surveyStations = addSurveyEquipment(sceneJson, getFloorGroup);
   // Preset waypoints markers
   for (const wp of sceneJson.waypoints || []) {
     const fIdx = wp.floor_idx ?? 0;
@@ -602,7 +706,7 @@ export function buildSceneGroup(sceneJson, textures) {
     const ringColor = isDogOnly ? 0xd97706 : 0x1d6ce0;
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.24, 0.4, 24),
+      waypointRingGeometry(),
       new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
@@ -749,27 +853,28 @@ export function buildSceneGroup(sceneJson, textures) {
     }
   }
 
-  return { root, floorGroups, roofVolumes, setView, updateRoofVisibility };
+  return { root, floorGroups, roofVolumes, surveyStations, setView, updateRoofVisibility };
 }
 
-export function buildObstacleMesh(obs) {
+export function buildObstacleMesh(obs, { height = 1.05, showLabel = true } = {}) {
   const group = new THREE.Group();
   group.userData.floorIdx = obs.floor_idx;
-  const h = 1.05;
-  const body = addBoxWithEdges(group, obs.w, h, obs.h, 0xf59e0b, 0.96, 0x1e293b);
-  body.position.set(obs.x, (obs.z || 0) + h / 2, obs.y);
+  const body = addBoxWithEdges(group, obs.w, height, obs.h, 0xf59e0b, 0.96, 0x1e293b);
+  body.position.set(obs.x, (obs.z || 0) + height / 2, obs.y);
+  body.userData.observeOccluder = !showLabel;
 
   const stripe = new THREE.Mesh(
     new THREE.BoxGeometry(obs.w * 0.85, 0.08, obs.h * 0.28),
     new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 })
   );
-  stripe.position.set(obs.x, (obs.z || 0) + h + 0.04, obs.y);
+  stripe.position.set(obs.x, (obs.z || 0) + height + 0.04, obs.y);
   group.add(stripe);
 
+  if (!showLabel) return group;
   const lbl = makeLabelSprite('临时障碍', 'rgba(220,38,38,0.92)');
   lbl.scale.set(0.92, 0.22, 1);
   // 精修：箱体标签西移下沉，与射线交点标签（上方偏南）错开，不压射线/杆顶。
-  lbl.position.set(obs.x - 1.0, (obs.z || 0) + h + 0.32, obs.y);
+  lbl.position.set(obs.x - 1.0, (obs.z || 0) + height + 0.32, obs.y);
   // 标记：供 SceneViewport 在 OBSERVE 下与终端 statusTag 同开关隐藏。
   lbl.userData.obstacleLabel = true;
   lbl.material.depthTest = false;

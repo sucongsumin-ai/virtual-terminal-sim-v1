@@ -6,9 +6,9 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
-from backend.engine.antenna_alignment import count_blockers
+from backend.engine.antenna_alignment import blockers_detail
 from backend.engine.device_profiles import profiles, radio_config
-from backend.engine.link_model import compute_link, load_link_config
+from backend.engine.link_model import compute_link, load_link_config, snr_grade
 
 SCHEMA = json.loads(
     Path(__file__).with_name("lab_schema.json").read_text(encoding="utf8")
@@ -157,6 +157,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
             notes.append(f"设备限速 {speed:g} m/s")
     frames, stages = [], []
     elapsed = 0.0
+    link_samples = {}
 
     def fixed(x, y, z=0, height=h):
         return [x, y, z, height, "架"]
@@ -176,7 +177,8 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
         a, b, angle=0, extra=0, gain=0, jam=None, pair=("tx", "rx"), receive=False
     ):
         d = math.dist(tip(a), tip(b))
-        walls = count_blockers(tip(a), tip(b), scene, [])
+        blockers = blockers_detail(tip(a), tip(b), scene, [])
+        walls = len(blockers)
         budget = compute_link(
             d,
             0 if receive else angle,
@@ -197,6 +199,12 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
             configs[pair]["bandwidth_mhz"] * math.log2(1 + 10 ** (snr / 10)),
         ) * (1 - per / 100)
         r = min(1, 0.08 + loss / 40)
+        grade = snr_grade(snr, budget["grade_snr_good_db"], budget["grade_snr_fair_db"])
+        link_samples[pair] = dict(
+            snr_db=round(snr, 2), distance_3d_m=round(d, 3),
+            los_status="NLoS" if walls or extra > 0 else "LoS",
+            link_grade=grade, is_aligned=abs(angle) <= 5, blockers=blockers[:2],
+        )
         return SimpleNamespace(
             power=power,
             snr=snr,
@@ -232,6 +240,10 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
             check_deadline()
         if len(frames) >= 25000:
             raise ValueError("样本量过大，请降低采样率或重复轮数")
+        route = ((("tx", "relay"), "a", "r"), (("relay", "rx"), "r", "b")) if kw.get("r") else (
+            (("tx", "rx"), "a", "b"),)
+        visual_links = [dict(link_samples[pair], tx=tx_key, rx=rx_key) for pair, tx_key, rx_key in route]
+        link_samples.clear()
         frames.append(
             dict(
                 stage=p.index,
@@ -239,6 +251,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                 a=a,
                 b=b,
                 values=[None if x is None else round(x, 6) for x in values],
+                links=visual_links,
                 **kw,
             )
         )
@@ -304,6 +317,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                         sw, stable = timings[total % len(timings)]
                     ok += sw + stable <= c.deadline
                     total += 1
+                    link(a, b, gain=state_gain(k, 0) + p.w)
                     emit(p, a, b, [sw, stable, 100 * ok / total], state=k)
         elif task == "S01-04":
             table = json.loads(ant.get("responses", "[]"))
@@ -329,6 +343,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                         corr = abs(sum(r * s.conjugate() for r, s in zip(x, y))) / (
                             norm(x) * norm(y)
                         )
+                        link(a, b, gain=state_gain(k, 0) + p.w)
                         emit(
                             p,
                             a,
@@ -373,6 +388,9 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
             omega = 2 * math.pi * speed / 50
             drift = car2.get("drift", car1.get("drift", c.drift))
             yaw = lambda t: c.angle * math.sin(omega * t)
+            start = next(point for point in scene.waypoints if point["point_id"] == "A1")
+            finish = next(point for point in scene.waypoints if point["point_id"] == "A2")
+            travel = finish["x"] - start["x"]
             for mode in ("固定", "自动"):
                 if c.tracking not in ("对比", mode):
                     continue
@@ -380,11 +398,11 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                 for p in samples(
                     mode + "对准",
                     "平行行驶，云台按速度上限跟随延迟的偏航角。",
-                    100 / speed,
+                    travel / speed,
                 ):
                     delta = drift * math.sin(p.t * omega)
-                    a = car(20 + 100 * p.u, 15)
-                    b = car(a[0], 15 + c.gap + delta, device=car2)
+                    a = car(start["x"] + travel * p.u, start["y"])
+                    b = car(a[0], a[1] + c.gap + delta, device=car2)
                     angle = yaw(p.t) if mode == "固定" else control(yaw, p.t, p.dt)
                     l = link(a, b, angle, gain=p.w)
                     radial = (
@@ -411,10 +429,12 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                     30 / abs(v) if v else 4,
                 ):
                     fd = v * freq / C
+                    b = car((80 if v >= 0 else 50) - v * p.t, 75)
+                    link(a, b, gain=p.w)
                     emit(
                         p,
                         a,
-                        car((80 if v >= 0 else 50) - v * p.t, 75),
+                        b,
                         [v, fd, abs(fd) * 0.12],
                     )
         elif task == "S03-03":
@@ -426,7 +446,9 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                     a, b = fixed(6, 9), car(6 + 48 * p.u, 6)
                     x = p.u * 13
                     choices = states if mode == "全扫描" else states[::2]
+                    scanned = None
                     if mode != "固定状态" and p.t >= ready:
+                        scanned = choices
                         k = max(choices, key=lambda k: state_gain(k, x))
                         n += k != last
                         last = k
@@ -444,6 +466,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                         b,
                         [l.snr, g - state_gain(c.base, x), n, l.per],
                         state=last,
+                        **({"scan_states": scanned} if scanned else {}),
                     )
         elif task in ("S03-04", "S04-04"):
             stairs = task == "S04-04"
@@ -535,6 +558,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
                         [abs(err), math.sqrt(max(0, m2) / (p.i + 1)), l.per],
                         state=k,
                         tilt=tilt(p.t),
+                        rx_pitch_error=err,
                     )
         elif task == "S04-03":
             a, b = fixed(7.5, 8.5), dog(19.5, 8.5)
@@ -713,6 +737,8 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
         stages=stages,
         frames=frames,
         notes=notes,
+        antenna_timing=dict(switch_ms=ant.get("switchMs", getattr(c, "switchMs", 30)),
+                            settle_ms=ant.get("settle", getattr(c, "settle", 15))),
         profile={
             k: snapshot[k] for k in ("effective", "manual", "devices", "revision")
         },

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BENCH_WOOD, BENCH_FRAME, drawWorkbench } from './fixtureAssets';
 
 const DETAILS = new Set([
   'lab_door', 'high_window', 'glass_partition', 'elevator_door', 'open_door',
@@ -19,10 +20,10 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
   overhead.userData.overheadRoof = true;
   floor.add(interior, overhead, openings);
   const materials = {
-    dark: new THREE.MeshStandardMaterial({ color: 0x38454a, roughness: 0.72 }),
+    dark: new THREE.MeshStandardMaterial(BENCH_FRAME),
     steel: new THREE.MeshStandardMaterial({ color: 0xb6bfc5, roughness: 0.35, metalness: 0.74 }),
     blue: new THREE.MeshStandardMaterial({ color: 0x7d969f, roughness: 0.55 }),
-    wood: new THREE.MeshStandardMaterial({ color: 0xb3a38d, roughness: 0.72 }),
+    wood: new THREE.MeshStandardMaterial(BENCH_WOOD),
     cream: new THREE.MeshStandardMaterial({ color: 0xe5dfd4, roughness: 0.82 }),
     cover: new THREE.MeshStandardMaterial({ color: 0xb3b9b6, roughness: 0.58, metalness: 0.35 }),
     red: new THREE.MeshStandardMaterial({ color: 0xa83229, roughness: 0.53 }),
@@ -76,13 +77,9 @@ export function addCorridorDetails(sceneData, floor, addPlanBox) {
     }
     if (!isCorridorDetail(type)) continue;
     if (type === 'bench') {
-      box(interior, 'wood', cx, cy, height - 0.04, w, h, 0.08);
-      for (const dx of [-1, 1]) {
-        for (const dy of [-1, 1]) {
-          box(interior, 'dark', cx + dx * (w / 2 - 0.08), cy + dy * (h / 2 - 0.07),
-            (height - 0.08) / 2, 0.054, 0.054, height - 0.08);
-        }
-      }
+      drawWorkbench((finish, x, y, z, width, rise, depth) =>
+        box(interior, finish === 'frame' ? 'dark' : finish, x, z, y, width, depth, rise),
+      cx, 0, cy, w, h, height);
       continue;
     }
     if (type !== 'open_door' && type !== 'fire_cabinet' && type !== 'electrical_cabinet') {

@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import { createSurveyRadio, disposeGroup } from '../scene3d/sceneBuilder';
+import { createMaterialSamples, createSurveyRadio, disposeGroup, waypointRingGeometry } from '../scene3d/sceneBuilder';
+import { playbackTime, presentationSample } from './playback.js';
 
 const roles = { a: 'tx', b: 'rx', r: 'relay' };
 const colors = { a: 0x1d6ce0, b: 0xc2410c, r: 0x008870 };
+const degrees = THREE.MathUtils.radToDeg;
 
 function terminalId(key, frame) {
   const kind = frame[key]?.[4];
@@ -16,8 +18,8 @@ function sameStagePoint(data, index, key, frame) {
   return other?.stage === frame.stage ? other[key] || frame[key] : frame[key];
 }
 
-export function experimentFrame(data, index, playing, liveTerminals) {
-  const frame = data?.frames[index];
+export function experimentFrame(data, index, playing, liveTerminals, sample) {
+  const frame = sample?.frame ?? data?.frames[index];
   if (!frame) return null;
   const terminals = {};
   const endpoints = [];
@@ -26,19 +28,24 @@ export function experimentFrame(data, index, playing, liveTerminals) {
     if (!point) continue;
     const [x, y, z, height] = point;
     const peer = key === 'a' ? frame.r || frame.b : key === 'r' ? frame.b : frame.r || frame.a;
+    const horizontal = Math.hypot(peer[1] - y, peer[0] - x);
     const angle = Math.atan2(peer[1] - y, peer[0] - x);
     const steerEndpoint = data.id === 'S05-01' ? 'b' : 'a';
     const heading = angle + (key === steerEndpoint ? THREE.MathUtils.degToRad(frame.angle || 0) : 0);
-    const pitch = Math.atan2(peer[2] + peer[3] - z - height, Math.hypot(peer[1] - y, peer[0] - x));
+    const pitch = Math.atan2(peer[2] + peer[3] - z - height, horizontal) +
+      (key === 'b' ? THREE.MathUtils.degToRad(frame.rx_pitch_error ?? 0) : 0);
     const id = terminalId(key, frame);
-    endpoints.push({ key, id, role: roles[key], point, heading });
+    endpoints.push({ key, id, role: roles[key], point, heading, pitch });
     if (!id) continue;
-    const before = sameStagePoint(data, index - 1, key, frame);
-    const after = sameStagePoint(data, index + 1, key, frame);
+    const raw = data.frames[index];
+    const before = sameStagePoint(data, index - 1, key, raw);
+    const after = sameStagePoint(data, index + 1, key, raw);
     const dx = after[0] - before[0], dy = after[1] - before[1];
-    const moving = Math.hypot(dx, dy, after[2] - before[2]) > 1e-6;
-    const yaw = (moving ? THREE.MathUtils.radToDeg(Math.atan2(dy, dx)) : 0) + (key === 'a' ? frame.yaw || 0 : 0);
-    const posture = frame.crouch ? 'CROUCH' : moving ? (data.id === 'S04-04' ? 'CLIMB_STAIRS' : 'WALK') :
+    const moving = Math.hypot(dx, dy, after[2] - before[2]) > 1e-6 || Math.hypot(x - raw[key][0], y - raw[key][1]) > 0.001;
+    const yaw = (moving ? degrees(Math.atan2(dy || y - raw[key][1], dx || x - raw[key][0])) : 0)
+      + (key === 'a' ? frame.yaw || 0 : 0);
+    const climbing = data.id === 'S04-04' && Math.abs(after[2] - before[2]) > 1e-5;
+    const posture = frame.crouch ? 'CROUCH' : moving ? (climbing ? 'CLIMB_STAIRS' : 'WALK') :
       frame.tilt ? 'TILT_15' : 'STAND';
     const taskState = index === data.frames.length - 1 ? 'COMPLETED'
       : playing ? (moving ? 'MOVING' : 'DWELLING')
@@ -46,105 +53,172 @@ export function experimentFrame(data, index, playing, liveTerminals) {
     terminals[id] = {
       terminal_id: id,
       scene_id: data.scene,
-      pose: { x, y, z, yaw, roll: 0, pitch: id === 'dog_01' ? frame.tilt || 0 : 0 },
+      pose: { x, y, z, yaw, roll: 0, pitch: id === 'dog_01' ? -(frame.tilt || 0) : 0 },
       task_state: taskState,
       speed_mps: taskState === 'MOVING' ? data.config.speed || 1 : 0,
       battery_pct: liveTerminals?.[id]?.battery_pct ?? null,
       extra: {
-        lift_height: height, gimbal_yaw: THREE.MathUtils.radToDeg(heading) - yaw,
-        gimbal_pitch: THREE.MathUtils.radToDeg(pitch), posture,
+        lift_height: height, gimbal_yaw: degrees(heading) - yaw,
+        gimbal_pitch: degrees(pitch), posture, series_pose: true,
       },
     };
   }
-  return { frame, index, endpoints, terminals };
+  // Runs saved before topology was included still use the shared viewport beam.
+  const links = frame.links ?? (frame.r
+    ? [{ tx: 'a', rx: 'r' }, { tx: 'r', rx: 'b' }] : [{ tx: 'a', rx: 'b' }])
+    .map(link => ({ ...link, los_status: frame.loss > 0 ? 'NLoS' : 'LoS', snr_db: frame.quality }));
+  return { frame, index, endpoints, terminals, links,
+    antennaPhase: sample?.phase, arrayState: sample?.arrayState ?? frame.state, relayHop: sample?.relayHop };
 }
 
-export function createExperimentLayer(root, data) {
+export function renderExperiment(clock, now, playing, liveTerminals) {
+  if (!clock) return null;
+  const { data, presentation } = clock;
+  const sample = presentationSample(data, presentation, playbackTime(clock, now),
+    clock.startedAt === null && !playing ? clock.index : null);
+  return experimentFrame(data, sample.index, playing, liveTerminals, sample);
+}
+
+function createCoverageMarks(root, data) {
+  const runs = new Map();
+  data.frames.forEach((f, index) => {
+    if (!f.mark) return;
+    const { run } = data.stages[f.stage];
+    if (!runs.has(run)) runs.set(run, []);
+    runs.get(run).push({ f, index });
+  });
+  if (!runs.size) return [];
+  const shape = waypointRingGeometry(Math.min(1.75, data.config.spacing / .8)).rotateX(-Math.PI / 2);
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const transform = new THREE.Matrix4();
+  return [...runs].map(([run, points]) => {
+    const mesh = new THREE.InstancedMesh(shape, material, points.length);
+    points.forEach(({ f }, i) => {
+      mesh.setMatrixAt(i, transform.makeTranslation(f.b[0], f.b[2] + .11, f.b[1]));
+      mesh.setColorAt(i, new THREE.Color(f.values[1] >= data.config.threshold ? 0x00aa7b : 0xef533c));
+    });
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    root.add(mesh);
+    return { run, mesh, points, cursor: 0 };
+  });
+}
+
+export function createExperimentLayer(root, data, { surveyStations, textures }) {
   const stations = new Map();
+  const borrowed = new Map();
+  for (const station of surveyStations) station.root.visible = false;
   for (const [key, role] of Object.entries(roles)) {
     const frame = data.frames.find(f => f[key]);
     if (!frame || frame[key][4] === '车') continue;
+    const existing = frame[key][4] === '架' && surveyStations.find(station =>
+      !borrowed.has(station)
+      && station.point.every((value, i) => Math.abs(value - frame[key][i]) < .02));
+    if (existing) {
+      borrowed.set(existing, existing.root.parent);
+      root.add(existing.root);
+      existing.setExperimentMode(true);
+      existing.setRole(role);
+      stations.set(key, existing);
+      continue;
+    }
     const names = { a: '发射', b: '接收', r: '中继' };
     const station = createSurveyRadio({
       text: names[key] + ' · B210', role,
       stand: frame[key][4] !== '狗',
-      labelSize: data.scene === 'open_range' ? 5 : 1.42,
+      labelSize: data.scene === 'open_range' ? 3.25 : 1.42,
     });
     station.root.visible = false;
     root.add(station.root);
     stations.set(key, station);
   }
-  const beamGeo = new THREE.BufferGeometry();
-  beamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
-  const beam = new THREE.Line(beamGeo, new THREE.LineBasicMaterial({ color: 0x009984, transparent: true, opacity: .88, depthTest: false }));
-  beam.frustumCulled = false;
-  beam.renderOrder = 8;
-  root.add(beam);
-
   const trails = [];
   if (data.config.speed) {
     for (const key of ['a', 'b']) {
-      const points = data.frames.map(f => new THREE.Vector3(f[key][0], f[key][2] + .08, f[key][1]));
+      const positions = new Float32Array(data.frames.length * 3);
+      data.frames.forEach((frame, i) => {
+        const [x, y, z] = frame[key];
+        positions.set([x, z + .08, y], i * 3);
+      });
       const material = new THREE.LineBasicMaterial({ color: colors[key], opacity: .65, transparent: true });
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), material);
+      const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const line = new THREE.Line(geometry, material);
       root.add(line);
       trails.push(line);
     }
   }
-  const marks = data.frames.flatMap((f, i) => {
-    if (!f.mark) return [];
-    const color = f.values[1] >= data.config.threshold ? 0x00aa7b : 0xef533c;
-    const mark = new THREE.Mesh(new THREE.CircleGeometry(Math.min(.7, data.config.spacing / 2), 16),
-      new THREE.MeshBasicMaterial({ color }));
-    mark.position.set(f.b[0], f.b[2] + .11, f.b[1]);
-    mark.rotation.x = -Math.PI / 2;
-    root.add(mark);
-    return [{ mark, index: i, run: data.stages[f.stage].run }];
-  });
-  const panel = data.id === 'S02-04'
-    ? new THREE.Mesh(new THREE.BoxGeometry(.15, 2.6, 2.4), new THREE.MeshStandardMaterial())
-    : null;
-  if (panel) {
-    panel.position.set(7.5, 1.3, 5);
-    root.add(panel);
-  }
-  const pos = new THREE.Vector3();
-  let previousIndex = -1;
+  const marks = createCoverageMarks(root, data);
+  const samples = data.id === 'S02-04' ? createMaterialSamples(root, textures) : null;
+  let previousIndex = -1, previousAntennaKey = null;
+  const mount = new THREE.Vector3();
   return {
+    anchor(endpoint, models) {
+      return models[endpoint.id]?.beamAnchor ?? stations.get(endpoint.key)?.beamAnchor;
+    },
     update(view, models, observe) {
       root.visible = Boolean(view);
       if (!view) return;
-      const { frame, endpoints, index } = view;
-      for (const station of stations.values()) station.root.visible = false;
-      const ordered = [endpoints[0], endpoints[2] || endpoints[1], endpoints[1]];
-      ordered.forEach(({ key, id, point, heading }, i) => {
-        const [x, y, z, height] = point;
-        pos.set(x, z + height, y);
-        const anchor = models[id]?.beamAnchor;
-        if (anchor) anchor.getWorldPosition(pos);
-        const radio = stations.get(key);
-        if (radio) {
-          radio.root.visible = true;
-          radio.root.position.set(x, z, y);
-          radio.setPose(height, heading);
-          radio.label.visible = !observe;
+      const { frame, endpoints, index, antennaPhase, arrayState } = view;
+      for (const { key, id, role, point, heading, pitch } of endpoints) {
+        const station = stations.get(key);
+        const model = models[id];
+        if (station) {
+          station.root.visible = true;
+          if (model?.payloadMount) {
+            model.payloadMount.getWorldPosition(mount);
+            station.root.position.set(mount.x, point[2], mount.z);
+            station.setPose(point[3], heading, pitch, mount.y - point[2]);
+          } else {
+            station.root.position.set(point[0], point[2], point[1]);
+            station.setPose(point[3], heading, pitch);
+          }
+          station.label.visible = !observe && !id;
         }
-        beamGeo.attributes.position.setXYZ(i, pos.x, pos.y, pos.z);
-      });
-      beamGeo.attributes.position.needsUpdate = true;
+        if (model?.beamAnchor) {
+          model.beamAnchor.parent.userData.device = 'ant_' + role;
+          model.root.getObjectByName('USRP_B210').userData.device = role;
+        }
+      }
+      for (const [key, radio] of stations) if (!frame[key]) radio.root.visible = false;
+      const stateKey = `${arrayState ?? ''}:${antennaPhase ?? ''}`;
+      if (previousAntennaKey !== stateKey) {
+        previousAntennaKey = stateKey;
+        const model = models[endpoints.find(endpoint => endpoint.key === 'b')?.id];
+        (model?.setArrayState ?? stations.get('b')?.setArrayState)?.(arrayState, antennaPhase);
+      }
       if (index === previousIndex) return;
       previousIndex = index;
-      beam.material.color.setHex(frame.loss > 0 ? 0xe25028 : 0x009984);
-      if (panel) {
-        panel.visible = Boolean(frame.panel);
-        panel.material.color.setHex([0, 0x77c9ea, 0x9c968d, 0xc79253][frame.panel || 0]);
-      }
+      samples?.select(frame.panel);
       const { start, run } = data.stages[frame.stage];
       trails.forEach(line => line.geometry.setDrawRange(start, index - start + 1));
-      marks.forEach(({ mark, index: sampleIndex, run: sampleRun }) => {
-        mark.visible = index >= sampleIndex && sampleRun === run;
-      });
+      for (const track of marks) {
+        track.mesh.visible = track.run === run;
+        if (!track.mesh.visible) continue;
+        while (track.cursor > 0 && track.points[track.cursor - 1].index > index) track.cursor--;
+        while (track.points[track.cursor]?.index <= index) track.cursor++;
+        track.mesh.count = track.cursor;
+      }
     },
-    dispose() { disposeGroup(root); },
+    dispose(models) {
+      for (const [id, model] of Object.entries(models)) {
+        model.setArrayState?.(null);
+        if (!model.beamAnchor) continue;
+        const role = id === 'ugv_01' ? 'tx' : 'rx';
+        model.beamAnchor.parent.userData.device = 'ant_' + role;
+        model.root.getObjectByName('USRP_B210').userData.device = role;
+      }
+      for (const [station, parent] of borrowed) {
+        const [x, y, z] = station.point;
+        parent.add(station.root);
+        station.root.position.set(x, z, y);
+        station.setExperimentMode(false);
+        station.setPose(1.2);
+        station.setRole(undefined);
+        station.setArrayState?.(null);
+        station.label.visible = true;
+      }
+      for (const station of surveyStations) station.root.visible = true;
+      disposeGroup(root);
+    },
   };
 }
