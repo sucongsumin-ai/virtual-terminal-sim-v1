@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api/client'
-import tasks from './tasks.json'
-import { fields, setup, validate, sceneFor, experimentRequest } from './model'
+import originalTasks from './tasks.json'
+import { fields, setup, validate, sceneFor, experimentRequest, missionTasks } from './model'
 import { download, historyList, saveRun, getRun, deleteRun, summarize } from './records'
 import { LiveMetrics } from './Devices'
 import { createPresentation, playbackTime, presentationIndex, presentationSample } from './playback'
 import './series.css'
 
+const tasks = [...originalTasks, ...missionTasks]
 const series = [...new Set(tasks.map((t) => t.series))]
 const find = (id) => tasks.find((t) => t.id === id)
 const fmt = (n) => (n == null ? '—' : Number(n.toFixed(3)).toString())
@@ -264,7 +265,9 @@ function Results({ task, data, close }) {
         <p>
           {data.source} · {data.frames.length} 个样本 · {data.config.repeats} 轮
         </p>
-        {task.id === 'S05-01' ? (
+        {data.mission_runs ? (
+          <p>{data.mission_runs.filter(run => run.status === 'COMPLETED').length} / {data.mission_runs.length} 组达到任务完成条件</p>
+        ) : task.id === 'S05-01' ? (
           <b>
             达到阈值 {recovered} / {data.config.repeats} 轮，恢复率{' '}
             {fmt((100 * recovered) / data.config.repeats)}%
@@ -290,13 +293,15 @@ function Results({ task, data, close }) {
           )
         )}
         <p>
-          各条件取样本均值，累计量、标准差、覆盖率、地图误差和恢复情况取该段末值。— 表示暂时没有有效值。
+          {data.mission_runs ? '按组列出任务结束时的累计指标。— 表示该组没有对应观测。'
+            : '各条件取样本均值，累计量、标准差、覆盖率、地图误差和恢复情况取该段末值。— 表示暂时没有有效值。'}
         </p>
         <div className="ec-table">
           <table>
             <thead>
               <tr>
                 <th>轮次 / 条件</th>
+                {data.mission_runs && <th>完成判定</th>}
                 {cols.map((i) => (
                   <th key={i}>{label(task, i)}</th>
                 ))}
@@ -308,6 +313,7 @@ function Results({ task, data, close }) {
                   <td>
                     {r.run} / {r.name}
                   </td>
+                  {data.mission_runs && <td>{r.reason}</td>}
                   {cols.map((i) => (
                     <td key={i}>{fmt(r.values[i])}</td>
                   ))}
@@ -675,6 +681,15 @@ export function SeriesPanel({ lab }) {
                 {data.source} · {s.name}
               </b>
               <div>{s.note}</div>
+              {f.actors && (
+                <>
+                  <div><b>机器车</b> {f.actors.a.action}</div>
+                  <div><b>机器狗</b> {f.actors.b.action}</div>
+                  <div role="status">{f.mission_event}{f.mission_outcome && (
+                    <> · {f.mission_outcome === 'COMPLETED' ? '已完成' : '未达到完成条件'}</>
+                  )}</div>
+                </>
+              )}
               {f.state != null && !s.name.includes('状态 ') && <small>天线状态 {f.state}　</small>}
               {f.loss > 0 && <small>遮挡 {fmt(f.loss)} dB　</small>}
               {f.quality != null && <small>信噪比 {fmt(f.quality)} dB　</small>}
@@ -702,8 +717,13 @@ export function SeriesPanel({ lab }) {
       <section className="step-block">
         <details>
           <summary>任务说明与指标含义</summary>
-          <p>{task.content}</p>
-          <p>{task.goal}</p>
+          {task.car ? (
+            <>
+              <p><b>机器车</b> {task.car}</p>
+              <p><b>机器狗</b> {task.dog}</p>
+              <p><b>完成条件</b> {task.finish}</p>
+            </>
+          ) : <><p>{task.content}</p><p>{task.goal}</p></>}
           <p>{task.gear}</p>
           {task.metrics.map(([n, desc], i) => (
             <p key={n}>
@@ -738,11 +758,12 @@ export function SeriesPanel({ lab }) {
             {data.notes?.map((n) => (
               <p key={n}>{n}</p>
             ))}
-            <p>仿真数据由 Python 模型计算。外部设备读数另行显示。</p>
+            <p>{task.car ? '任务状态、消息确认和无线指标均来自本次软件仿真。'
+              : '仿真数据由 Python 模型计算。外部设备读数另行显示。'}</p>
           </details>
         )}
-        <LiveMetrics key={task.id} task={task} Trend={Trend} />
-        {data && (
+        {!task.car && <LiveMetrics key={task.id} task={task} Trend={Trend} />}
+        {data && !task.car && (
           <details>
             <summary>导入实测指标</summary>
             <p>回放沿用仿真位置和时间。模板包含 {lab.end + 1} 行样本，缺失指标用 null。</p>

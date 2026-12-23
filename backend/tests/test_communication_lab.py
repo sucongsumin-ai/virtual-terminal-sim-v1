@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from types import SimpleNamespace
 
 from backend.engine import device_profiles as dp
-from backend.engine.communication_lab import simulate, SCHEMA
+from backend.engine.communication_lab import simulate, SCHEMA, MISSIONS
 from backend.engine.scene_loader import SceneLibrary
 from backend.engine.link_model import compute_link, load_link_config
 from backend.lab_api import lab_router, publish_sample, Change
@@ -36,7 +36,8 @@ def client(scenes):
 def test_all_tasks(scenes):
     path = Path(__file__).resolve().parents[2] / "frontend/src/experiments/tasks.json"
     tasks = json.loads(path.read_text(encoding="utf8"))
-    assert len(tasks) == len(SCHEMA["tasks"]) == 20
+    assert len(tasks) == 20
+    assert len(SCHEMA["tasks"]) == len(tasks) + len(MISSIONS["tasks"]) == 40
     assert sum(len(t["metrics"]) for t in tasks) == 68
     for t in tasks:
         task = t["id"]
@@ -65,6 +66,43 @@ def test_all_tasks(scenes):
             for i in range(len(t["metrics"]))
         )
         json.dumps(result, allow_nan=False)
+
+
+def test_cooperative_missions_use_scene_routes_and_confirmations(scenes):
+    assert {spec["scene"] for spec in MISSIONS["tasks"].values()} == {
+        "corridor_lab", "l_corridor", "stairwell_2f", "hybrid_building", "campus_mixed",
+        "warehouse_racks", "high_wall_partition", "occlusion_compare", "open_range", "fluid_lab",
+    }
+    for code, spec in MISSIONS["tasks"].items():
+        result = simulate(code, {}, scenes)
+        assert result["scene"] == spec["scene"]
+        assert result["mission_runs"][-1]["status"] == "COMPLETED", (code, result["mission_runs"])
+        assert all(run["routes_m"]["ugv_01"] > 0 and run["routes_m"]["dog_01"] > 0
+                   for run in result["mission_runs"])
+        frames = result["frames"]
+        assert frames[-1]["mission_outcome"] == "COMPLETED"
+        assert all(frame["a"][4] == "车" and frame["b"][4] == "狗" for frame in frames)
+        assert all(frame["links"][0]["snr_db"] is not None for frame in frames)
+        assert all(len(frame["values"]) == len(spec["metrics"]) for frame in frames)
+        assert all(a["time"] <= b["time"] for a, b in zip(frames, frames[1:]))
+        if code in {"N04", "N08"}:
+            assert any(frame.get("mission_obstacles") for frame in frames)
+        json.dumps(result, allow_nan=False)
+
+
+def test_mission_failure_remains_observable(scenes):
+    report = simulate("N18", {}, scenes)["mission_runs"]
+    assert [(r["condition"], r["status"]) for r in report] == [
+        ("固定线路", "FAILED"), ("主动靠拢", "COMPLETED"),
+    ]
+    assert report[0]["metrics"][0] == 0 and report[1]["metrics"][0] == 100
+    assert report[1]["metrics"][1] > 0 and report[1]["metrics"][2] > 0
+    timed_out = simulate("N02", {"threshold": 50, "messageWait": 1}, scenes)
+    assert timed_out["mission_runs"][0]["status"] == "FAILED"
+    assert not any(frame["mission_event"] == "狗确认后通过会车段" for frame in timed_out["frames"])
+    offline = simulate("N20", {}, scenes)["mission_runs"][0]
+    assert sum(record["offline"] for record in offline["messages"]) == 2
+    assert offline["metrics"][0] == 100 and offline["metrics"][2] == 0
 
 
 def test_control_and_environment(scenes):

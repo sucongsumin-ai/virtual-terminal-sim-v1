@@ -2,6 +2,7 @@ import { fields } from './model.js'
 import contract from '../../../backend/engine/lab_contract.json' with { type: 'json' }
 const lastMetrics = contract.last_metrics
 export function summarize(data) {
+  if (data.mission_runs) return data.mission_runs.map((r) => ({ ...r, name: r.condition, values: r.metrics }))
   const { frames, stages, id } = data
   return stages.map((s, j) => {
     const rows = frames.slice(s.start, stages[j + 1]?.start)
@@ -91,6 +92,7 @@ export function download(task, data, type) {
       'Z',
       '高度 m',
       '状态',
+      ...(data.mission_runs ? ['车端动作', '狗端动作', '任务事件', '完成判定'] : []),
       ...names,
     ],
     ...data.frames.map((f) => {
@@ -104,6 +106,7 @@ export function download(task, data, type) {
         ...f.a.slice(0, 4),
         ...f.b.slice(0, 4),
         f.state,
+        ...(data.mission_runs ? [f.actors?.a.action, f.actors?.b.action, f.mission_event, f.mission_outcome] : []),
         ...values(f),
       ]
     }),

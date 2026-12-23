@@ -14,7 +14,7 @@ from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from backend.engine.communication_lab import SCHEMA, simulate, validate
+from backend.engine.communication_lab import MISSIONS, SCHEMA, simulate, validate
 from backend.engine.device_profiles import profiles
 
 CONTRACT = json.loads(
@@ -23,6 +23,10 @@ CONTRACT = json.loads(
     .joinpath("lab_contract.json")
     .read_text(encoding="utf-8")
 )
+CONTRACT["settings"].update(message_wait_s="messageWait", delivery_deadline_s="deliveryLimit")
+for code, spec in MISSIONS["tasks"].items():
+    CONTRACT["metrics"][code] = spec["metric_keys"]
+    CONTRACT["last_metrics"][code] = list(range(len(spec["metric_keys"])))
 RECIPE_VERSION = "vts-lab-1"
 FINAL = {"COMPLETED", "FAILED", "CANCELLED"}
 MAX_RUNS = 32
@@ -86,7 +90,7 @@ def stamp():
 
 def software_settings(params):
     if params.task_code not in SCHEMA["tasks"]:
-        reject(422, "UNKNOWN_TASK", "未知 task_code，请使用 S 系列任务编号")
+        reject(422, "UNKNOWN_TASK", "未知 task_code，请使用已登记的 S 或 N 系列任务编号")
     if params.execution_mode == "hardware":
         reject(
             503,
@@ -289,6 +293,8 @@ class Run:
             "effective_parameters": self.effective,
             "children": [],
             "metric_results": self.results,
+            **({"mission_runs": self.data["mission_runs"]}
+               if self.data and "mission_runs" in self.data else {}),
             "artifacts": [],
         }
 

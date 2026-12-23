@@ -32,7 +32,7 @@ def command(task="S03-01", **parameters):
 
 def test_workbook_task_catalog_and_default_results(client):
     assert set(CONTRACT["metrics"]) == set(SCHEMA["tasks"])
-    assert len(SCHEMA["tasks"]) == 20
+    assert len(SCHEMA["tasks"]) == 40
     for task, metrics in CONTRACT["metrics"].items():
         assert len(metrics) == len(SCHEMA["tasks"][task]["metrics"])
         accepted = client.post("/experiment-runs", json=command(task))
@@ -47,6 +47,9 @@ def test_workbook_task_catalog_and_default_results(client):
         assert result["progress_pct"] == 100
         replay = client.get(f"/experiment-runs/{task_id}/replay").json()
         assert replay["id"] == task and replay["frames"]
+        if task.startswith("N"):
+            assert result["mission_runs"] == replay["mission_runs"]
+            assert replay["mission_runs"][-1]["status"] == "COMPLETED"
 
 
 def test_workbook_parameters_idempotency_and_sample_pagination(client):

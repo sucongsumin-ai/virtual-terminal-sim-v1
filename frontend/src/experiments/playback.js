@@ -54,8 +54,13 @@ export function presentationSample(data, presentation, time, seekIndex = null) {
     const point = (key) => first[key] && next[key] && first[key][4] === next[key][4]
       ? [...first[key].slice(0, 4).map((v, i) => mix(v, next[key][i], mixBy)), first[key][4]]
       : first[key];
+    const actors = first.actors && next.actors ? Object.fromEntries(Object.entries(first.actors).map(([key, actor]) => [
+      key, { ...actor, yaw: mixAngle(actor.yaw, next.actors[key].yaw, mixBy),
+        pitch: mix(actor.pitch ?? 0, next.actors[key].pitch ?? 0, mixBy),
+        speed: mix(actor.speed, next.actors[key].speed, mixBy) },
+    ])) : first.actors;
     frame = {
-      ...first, a: point('a'), b: point('b'), r: point('r'),
+      ...first, a: point('a'), b: point('b'), r: point('r'), actors,
       angle: mixAngle(first.angle ?? 0, next.angle ?? 0, mixBy),
       yaw: mixAngle(first.yaw ?? 0, next.yaw ?? 0, mixBy),
       tilt: mix(first.tilt ?? 0, next.tilt ?? 0, mixBy),

@@ -1,0 +1,835 @@
+{
+  "fields": {
+    "messageWait": [
+      "单次等待确认上限（s）",
+      3,
+      1,
+      15,
+      1
+    ],
+    "deliveryLimit": [
+      "记录交付时限（s）",
+      40,
+      2,
+      300,
+      1
+    ]
+  },
+  "tasks": {
+    "N01": {
+      "name": "狭窄设备过道巡检",
+      "series": "走廊巡检与通行",
+      "scene": "corridor_lab",
+      "car": "车到会车段接收记录并返往电梯厅。",
+      "dog": "狗进入狭窄设备过道打卡，失联时退回入口补传。",
+      "finish": "过道点打卡、记录完整且双方返回集合区。",
+      "metric_keys": [
+        "delivery",
+        "resend_time",
+        "elapsed"
+      ],
+      "metrics": [
+        [
+          "记录或回执送达率（%）",
+          "收到且确认的必需条目占全部必需条目的比例。"
+        ],
+        [
+          "补齐耗时（s）",
+          "开始交接或补传，到收到全部所需记录的时间。"
+        ],
+        [
+          "完成用时（s）",
+          "从出发到该轮结束的模型时间。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N02": {
+      "name": "双门巡检与主廊错峰通行",
+      "series": "走廊巡检与通行",
+      "scene": "corridor_lab",
+      "car": "车巡检 Lab-101，先通过单行区，再发送放行。",
+      "dog": "狗巡检 Lab-102，确认收到放行才通过单行区。",
+      "finish": "完成两个门点，车先狗后通行，同段冲突为零。",
+      "metric_keys": [
+        "wait",
+        "ack",
+        "conflicts"
+      ],
+      "metrics": [
+        [
+          "通信等待时间（s）",
+          "为通行、会合或等待确认而暂停行动的累计时间。"
+        ],
+        [
+          "确认时延（s）",
+          "该轮中需要关注的确认消息从首次发送到有效回复所花最长时间。"
+        ],
+        [
+          "同时占用次数（次）",
+          "进入车狗同时占用指定通行区域状态的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N03": {
+      "name": "绕角搜索后交回报告",
+      "series": "走廊巡检与通行",
+      "scene": "l_corridor",
+      "car": "车沿横臂开到转角附近，失联时再靠近角点。",
+      "dog": "狗到竖臂中段和北端打卡，未确认时退到竖臂中段交接。",
+      "finish": "完成两个点、报告回传、双方在转角附近会合。",
+      "metric_keys": [
+        "outage",
+        "recovery_distance",
+        "report_delay"
+      ],
+      "metrics": [
+        [
+          "最长连续断联（s）",
+          "通信条件连续低于可确认门限最长多久。"
+        ],
+        [
+          "接应或折返路程（m）",
+          "因链路未确认而触发的接应或折返距离，两端合计。"
+        ],
+        [
+          "最晚报告交付时延（s）",
+          "从记录生成到车端确认耗时最长的一条。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N04": {
+      "name": "转角前临时箱引发的任务改派",
+      "series": "走廊巡检与通行",
+      "scene": "l_corridor",
+      "car": "车遇到临时箱后退出挡路段，在横臂等待并发出改派。",
+      "dog": "狗签收改派，完成角点和竖臂中段打卡并返回。",
+      "finish": "绕开施工箱、改派得到确认、两点均完成。",
+      "metric_keys": [
+        "handover",
+        "missed",
+        "detour"
+      ],
+      "metrics": [
+        [
+          "改派确认时间（s）",
+          "从触发改派到狗确认接单的时间。"
+        ],
+        [
+          "缺失条目（条）",
+          "要求交付但结束时仍缺少的不同编号。"
+        ],
+        [
+          "额外路程（m）",
+          "执行改派或接应后比对照路线多走的两端总距离。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N05": {
+      "name": "跨层分段巡检与逐段放行",
+      "series": "楼梯与室内外接应",
+      "scene": "stairwell_2f",
+      "car": "车沿一楼走廊到楼梯等待位，逐段确认。",
+      "dog": "狗依次到半层、二楼出口、二楼西端，失联时回到上一可联系处。",
+      "finish": "三个阶段按序确认，狗下楼与车集合。",
+      "metric_keys": [
+        "delivery",
+        "ack",
+        "fallbacks"
+      ],
+      "metrics": [
+        [
+          "记录或回执送达率（%）",
+          "收到且确认的必需条目占全部必需条目的比例。"
+        ],
+        [
+          "确认时延（s）",
+          "该轮中需要关注的确认消息从首次发送到有效回复所花最长时间。"
+        ],
+        [
+          "回退次数（次）",
+          "确认失败后开始退回可联系位置的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 24,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N06": {
+      "name": "楼上任务取消与安全撤回",
+      "series": "楼梯与室内外接应",
+      "scene": "stairwell_2f",
+      "car": "车从走廊中段开到楼梯口，转发取消并接应。",
+      "dog": "狗在二楼等待，收到取消或超时后下楼，撤回中不再打卡。",
+      "finish": "狗停止剩余巡检，双方在一楼集合并记录撤回触发方式。",
+      "metric_keys": [
+        "cancel_ack",
+        "withdraw_time",
+        "wrong_visits"
+      ],
+      "metrics": [
+        [
+          "取消确认时间（s）",
+          "车首次尝试转发取消到收到狗确认的时间，若走超时撤回则为空。"
+        ],
+        [
+          "撤回时间（s）",
+          "从撤回条件生效到车狗重新集合的时间。"
+        ],
+        [
+          "取消后误打卡数（个）",
+          "撤回条件生效后仍执行的巡检点数量。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 28,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N07": {
+      "name": "坡道与台阶双路会合",
+      "series": "楼梯与室内外接应",
+      "scene": "hybrid_building",
+      "car": "车从大厅走西侧坡道到广场入口。",
+      "dog": "狗走东侧台阶，先到者等候，双方确认后去旗台。",
+      "finish": "分别经过坡道和台阶，入口确认后到达旗台。",
+      "metric_keys": [
+        "arrival_gap",
+        "wait",
+        "early_departures"
+      ],
+      "metrics": [
+        [
+          "入口到达时间差（s）",
+          "车和狗分别到达会合区域的时间差。"
+        ],
+        [
+          "通信等待时间（s）",
+          "为通行、会合或等待确认而暂停行动的累计时间。"
+        ],
+        [
+          "提前出发次数（次）",
+          "尚未收到对端确认就进入下一段的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N08": {
+      "name": "坡道封闭后的双线接应",
+      "series": "楼梯与室内外接应",
+      "scene": "hybrid_building",
+      "car": "车发现坡道封闭，退回大厅接应并改派。",
+      "dog": "狗走台阶，完成广场和绿化带巡检，返回大厅交接。",
+      "finish": "车未闯过封闭段，狗两点打卡并交齐报告。",
+      "metric_keys": [
+        "handover",
+        "delivery",
+        "detour"
+      ],
+      "metrics": [
+        [
+          "改派确认时间（s）",
+          "从触发改派到狗确认接单的时间。"
+        ],
+        [
+          "记录或回执送达率（%）",
+          "收到且确认的必需条目占全部必需条目的比例。"
+        ],
+        [
+          "额外路程（m）",
+          "执行改派或接应后比对照路线多走的两端总距离。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N09": {
+      "name": "园区道路与狗专属区域联合巡检",
+      "series": "园区巡检与仓库调度",
+      "scene": "campus_mixed",
+      "car": "车巡检两个道路路口并分段接收报告。",
+      "dog": "狗巡检东草坪、南土路和建筑拐角，未确认记录缓存。",
+      "finish": "五个点均完成，两类记录都汇总到车端后集合。",
+      "metric_keys": [
+        "road_pct",
+        "dog_pct",
+        "report_delay",
+        "elapsed"
+      ],
+      "metrics": [
+        [
+          "道路点完成率（%）",
+          "机器车完成的指定道路检查点占比。"
+        ],
+        [
+          "狗专属点完成率（%）",
+          "机器狗完成的专属检查点占比。"
+        ],
+        [
+          "最晚报告交付时延（s）",
+          "从记录生成到车端确认耗时最长的一条。"
+        ],
+        [
+          "完成用时（s）",
+          "从出发到该轮结束的模型时间。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N10": {
+      "name": "低电返航与任务接棒",
+      "series": "园区巡检与仓库调度",
+      "scene": "campus_mixed",
+      "car": "车巡检后触发仿真低电返航，把剩余路口交给狗，进入充电区。",
+      "dog": "狗先巡检草坪，再确认改派、补巡路口并前往接应位。",
+      "finish": "车到达充电点，狗补完路口，全部记录汇总。",
+      "metric_keys": [
+        "handover",
+        "gap_time",
+        "missed",
+        "duplicates"
+      ],
+      "metrics": [
+        [
+          "改派确认时间（s）",
+          "从触发改派到狗确认接单的时间。"
+        ],
+        [
+          "接棒间隔（s）",
+          "从车退出原巡检到狗开始补巡的时间。"
+        ],
+        [
+          "缺失条目（条）",
+          "要求交付但结束时仍缺少的不同编号。"
+        ],
+        [
+          "去重条数（条）",
+          "记录已经入库但再次到达时，被识别并合并的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N11": {
+      "name": "货架双线盘点与汇总",
+      "series": "园区巡检与仓库调度",
+      "scene": "warehouse_racks",
+      "car": "车巡检外侧货位，最后开到东侧集货区。",
+      "dog": "狗走货架中巷，分段缓存编号并在集货区补齐。",
+      "finish": "双方都到集货区，车核对齐全且无重复入库。",
+      "metric_keys": [
+        "coverage",
+        "resend_time",
+        "duplicates"
+      ],
+      "metrics": [
+        [
+          "巡检点覆盖率（%）",
+          "实际完成打卡的不同编号占预定数量的比例。"
+        ],
+        [
+          "补齐耗时（s）",
+          "开始交接或补传，到收到全部所需记录的时间。"
+        ],
+        [
+          "去重条数（条）",
+          "记录已经入库但再次到达时，被识别并合并的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N12": {
+      "name": "仓库临时加单与优先回传",
+      "series": "园区巡检与仓库调度",
+      "scene": "warehouse_racks",
+      "car": "车暂停外侧巡检并转到横向通道接收加急报告。",
+      "dog": "狗先处理临时加入的异常货位，再继续普通盘点。",
+      "finish": "异常在截止前先回传，最后交齐全部条目。",
+      "metric_keys": [
+        "urgent_delay",
+        "ordinary_delay",
+        "overdue"
+      ],
+      "metrics": [
+        [
+          "紧急报告时延（s）",
+          "加急记录生成到车收到并确认的时间。"
+        ],
+        [
+          "普通任务延误（s）",
+          "插入加急流程后增加的普通任务完成时间。"
+        ],
+        [
+          "超时记录数（条）",
+          "未在相应交付时限内确认的记录数量。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 30,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N13": {
+      "name": "高墙两侧的门洞接力",
+      "series": "隔断与遮挡协同",
+      "scene": "high_wall_partition",
+      "car": "车从西区起点移到门洞西侧，负责接收东区报告。",
+      "dog": "狗穿过门洞巡检东区两个点，必要时退到门洞补传。",
+      "finish": "东区两处均打卡且报告齐全，车狗回到西区。",
+      "metric_keys": [
+        "delivery",
+        "retries",
+        "recovery_distance"
+      ],
+      "metrics": [
+        [
+          "记录或回执送达率（%）",
+          "收到且确认的必需条目占全部必需条目的比例。"
+        ],
+        [
+          "重发次数（次）",
+          "对同一编号重复发送或在补传时再次发送的次数。"
+        ],
+        [
+          "接应或折返路程（m）",
+          "因链路未确认而触发的接应或折返距离，两端合计。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N14": {
+      "name": "高墙门洞单通道交替穿越",
+      "series": "隔断与遮挡协同",
+      "scene": "high_wall_partition",
+      "car": "车由西向东先过门洞，驶离后通知狗通行。",
+      "dog": "狗从东区走到等待点，收到放行后由东向西穿越。",
+      "finish": "双方交换到墙的另一侧，且门洞无同时占用。",
+      "metric_keys": [
+        "wait",
+        "ack",
+        "conflicts"
+      ],
+      "metrics": [
+        [
+          "通信等待时间（s）",
+          "为通行、会合或等待确认而暂停行动的累计时间。"
+        ],
+        [
+          "确认时延（s）",
+          "该轮中需要关注的确认消息从首次发送到有效回复所花最长时间。"
+        ],
+        [
+          "同时占用次数（次）",
+          "进入车狗同时占用指定通行区域状态的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N15": {
+      "name": "短遮挡等候、长遮挡约定交接",
+      "series": "隔断与遮挡协同",
+      "scene": "occlusion_compare",
+      "car": "车在短、长遮挡两轮分别走接收路线，超时则去东端汇合。",
+      "dog": "狗完成同样数量的检查点，先等待确认，超时也改去汇合。",
+      "finish": "两轮都交齐报告，记录是否从原位等待切换为会合。",
+      "metric_keys": [
+        "outage",
+        "switch_time",
+        "elapsed"
+      ],
+      "metrics": [
+        [
+          "最长连续断联（s）",
+          "通信条件连续低于可确认门限最长多久。"
+        ],
+        [
+          "切换会合时间（s）",
+          "尝试原位通信到决定改去汇合的时间，未改计划时为空。"
+        ],
+        [
+          "完成用时（s）",
+          "从出发到该轮结束的模型时间。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 46,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N16": {
+      "name": "错时穿越弱信号区",
+      "series": "隔断与遮挡协同",
+      "scene": "occlusion_compare",
+      "car": "车在弱区外等狗的出口确认，收到后才穿越。",
+      "dog": "狗先穿越并在出口附近移动接应车，避免同时进弱区。",
+      "finish": "两端都打卡并通过，未同时进入预设弱区。",
+      "metric_keys": [
+        "overlap",
+        "wait",
+        "delivery"
+      ],
+      "metrics": [
+        [
+          "同时处在弱区的时长（s）",
+          "两端同时进入各自预设弱区的累计时间。"
+        ],
+        [
+          "通信等待时间（s）",
+          "为通行、会合或等待确认而暂停行动的累计时间。"
+        ],
+        [
+          "记录或回执送达率（%）",
+          "收到且确认的必需条目占全部必需条目的比例。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N17": {
+      "name": "远距离分段巡检与移动车接应",
+      "series": "远距离交付与实验室对账",
+      "scene": "open_range",
+      "car": "车沿测距线旁的路线依次前往接收点，必要时靠近狗。",
+      "dog": "狗依次巡检 20、50、100 米测点，收到确认再继续。",
+      "finish": "三份报告到达车端，车到过多个接收点，双方完成返程。",
+      "metric_keys": [
+        "on_time",
+        "recovery_distance",
+        "wait"
+      ],
+      "metrics": [
+        [
+          "按时送达率（%）",
+          "在配置的时限内收到确认的指定记录占比。"
+        ],
+        [
+          "接应或折返路程（m）",
+          "因链路未确认而触发的接应或折返距离，两端合计。"
+        ],
+        [
+          "通信等待时间（s）",
+          "为通行、会合或等待确认而暂停行动的累计时间。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 35,
+        "messageWait": 3,
+        "deliveryLimit": 36,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N18": {
+      "name": "两条试验道的限时任务交付",
+      "series": "远距离交付与实验室对账",
+      "scene": "open_range",
+      "car": "车沿 A 道巡检，固定路线与主动靠拢各跑一轮。",
+      "dog": "狗沿 B 道生成紧急记录，主动靠拢时与车在内侧交接。",
+      "finish": "两端均到各自终点，分别核对紧急交付是否赶上截止。",
+      "metric_keys": [
+        "on_time",
+        "detour",
+        "deadline_margin"
+      ],
+      "metrics": [
+        [
+          "按时送达率（%）",
+          "在配置的时限内收到确认的指定记录占比。"
+        ],
+        [
+          "额外路程（m）",
+          "执行改派或接应后比对照路线多走的两端总距离。"
+        ],
+        [
+          "截止余量（s）",
+          "确认收到时距离截止还有多久，负值表示迟到。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 80,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N19": {
+      "name": "按任务消息逐站通关",
+      "series": "远距离交付与实验室对账",
+      "scene": "fluid_lab",
+      "car": "车下发任务单，移动到近端侧，逐次确认回执。",
+      "dog": "狗从接收台出发，收到上站确认后再去下一站。",
+      "finish": "按顺序确认任务单、两站打卡和完成回执。",
+      "metric_keys": [
+        "success",
+        "retries",
+        "wait_pct"
+      ],
+      "metrics": [
+        [
+          "本轮成功（%）",
+          "所有规定流程完成计 100，未完成时计 0。"
+        ],
+        [
+          "重发次数（次）",
+          "对同一编号重复发送或在补传时再次发送的次数。"
+        ],
+        [
+          "通信等待占比（%）",
+          "等待通信确认耗时占本轮总用时的百分比。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 32,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    },
+    "N20": {
+      "name": "进入屏蔽区后的离线执行与对账",
+      "series": "远距离交付与实验室对账",
+      "scene": "fluid_lab",
+      "car": "车下发预授权任务单后到远端测点，核对缺项。",
+      "dog": "狗进入屏蔽区离线打卡，出区后传原编号并补传缺项。",
+      "finish": "狗按单打卡并退出，车收齐记录且无重复入库。",
+      "metric_keys": [
+        "offline",
+        "resend_time",
+        "missed",
+        "duplicates"
+      ],
+      "metrics": [
+        [
+          "离线打卡完成率（%）",
+          "失联期间完成的预授权打卡点占全部离线目标的比例。"
+        ],
+        [
+          "补齐耗时（s）",
+          "开始交接或补传，到收到全部所需记录的时间。"
+        ],
+        [
+          "缺失条目（条）",
+          "要求交付但结束时仍缺少的不同编号。"
+        ],
+        [
+          "去重条数（条）",
+          "记录已经入库但再次到达时，被识别并合并的次数。"
+        ]
+      ],
+      "config": {
+        "freq": 2.4,
+        "power": 0,
+        "gain": 2,
+        "bw": 20,
+        "height": 1.2,
+        "speed": 1.2,
+        "threshold": 28,
+        "messageWait": 3,
+        "deliveryLimit": 40,
+        "rate": 5,
+        "repeats": 1
+      }
+    }
+  }
+}

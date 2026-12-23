@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createMaterialSamples, createSurveyRadio, disposeGroup, waypointRingGeometry } from '../scene3d/sceneBuilder';
+import { buildObstacleMesh, createMaterialSamples, createSurveyRadio, disposeGroup, waypointRingGeometry } from '../scene3d/sceneBuilder';
 import { playbackTime, presentationSample } from './playback.js';
 
 const roles = { a: 'tx', b: 'rx', r: 'relay' };
@@ -41,25 +41,29 @@ export function experimentFrame(data, index, playing, liveTerminals, sample) {
     const before = sameStagePoint(data, index - 1, key, raw);
     const after = sameStagePoint(data, index + 1, key, raw);
     const dx = after[0] - before[0], dy = after[1] - before[1];
-    const moving = Math.hypot(dx, dy, after[2] - before[2]) > 1e-6 || Math.hypot(x - raw[key][0], y - raw[key][1]) > 0.001;
-    const yaw = (moving ? degrees(Math.atan2(dy || y - raw[key][1], dx || x - raw[key][0])) : 0)
-      + (key === 'a' ? frame.yaw || 0 : 0);
-    const climbing = data.id === 'S04-04' && Math.abs(after[2] - before[2]) > 1e-5;
+    const actor = frame.actors?.[key];
+    const moving = (actor?.speed ?? Math.hypot(dx, dy, after[2] - before[2])) > 1e-6
+      || Math.hypot(x - raw[key][0], y - raw[key][1]) > 0.001;
+    const yaw = actor?.yaw ?? ((moving ? degrees(Math.atan2(dy || y - raw[key][1], dx || x - raw[key][0])) : 0)
+      + (key === 'a' ? frame.yaw || 0 : 0));
+    const climbing = actor?.climbing ?? (data.id === 'S04-04' && Math.abs(after[2] - before[2]) > 1e-5);
     const posture = frame.crouch ? 'CROUCH' : moving ? (climbing ? 'CLIMB_STAIRS' : 'WALK') :
       frame.tilt ? 'TILT_15' : 'STAND';
-    const taskState = index === data.frames.length - 1 ? 'COMPLETED'
+    const taskState = index === data.frames.length - 1 ? (frame.mission_outcome === 'FAILED' ? 'ERROR' : 'COMPLETED')
       : playing ? (moving ? 'MOVING' : 'DWELLING')
       : index === 0 ? 'IDLE' : 'PAUSED';
     terminals[id] = {
       terminal_id: id,
       scene_id: data.scene,
-      pose: { x, y, z, yaw, roll: 0, pitch: id === 'dog_01' ? -(frame.tilt || 0) : 0 },
+      floor_idx: actor?.floor,
+      mission_target: actor?.target,
+      pose: { x, y, z, yaw, roll: 0, pitch: actor?.pitch ?? (id === 'dog_01' ? -(frame.tilt || 0) : 0) },
       task_state: taskState,
-      speed_mps: taskState === 'MOVING' ? data.config.speed || 1 : 0,
-      battery_pct: liveTerminals?.[id]?.battery_pct ?? null,
+      speed_mps: taskState === 'MOVING' ? actor?.speed ?? (data.config.speed || 1) : 0,
+      battery_pct: actor?.battery ?? liveTerminals?.[id]?.battery_pct ?? null,
       extra: {
         lift_height: height, gimbal_yaw: degrees(heading) - yaw,
-        gimbal_pitch: degrees(pitch), posture, series_pose: true,
+        gimbal_pitch: degrees(pitch) - (actor?.pitch ?? 0), posture, series_pose: true,
       },
     };
   }
@@ -149,6 +153,15 @@ export function createExperimentLayer(root, data, { surveyStations, textures }) 
   }
   const marks = createCoverageMarks(root, data);
   const samples = data.id === 'S02-04' ? createMaterialSamples(root, textures) : null;
+  const missionObstacles = new Map();
+  const trailStarts = data.mission_runs ? data.frames.reduce((starts, frame, i) => {
+    const previous = data.frames[i - 1];
+    const nextTrial = !previous || ['a', 'b'].some(key =>
+      Math.hypot(...frame[key].slice(0, 3).map((value, axis) => value - previous[key][axis])) > .5)
+      && previous.stage !== frame.stage;
+    starts.push(nextTrial ? i : starts[i - 1]);
+    return starts;
+  }, []) : null;
   let previousIndex = -1, previousAntennaKey = null;
   const mount = new THREE.Vector3();
   return {
@@ -190,7 +203,18 @@ export function createExperimentLayer(root, data, { surveyStations, textures }) 
       previousIndex = index;
       samples?.select(frame.panel);
       const { start, run } = data.stages[frame.stage];
-      trails.forEach(line => line.geometry.setDrawRange(start, index - start + 1));
+      const trailStart = trailStarts?.[index] ?? start;
+      trails.forEach(line => line.geometry.setDrawRange(trailStart, index - trailStart + 1));
+      const activeObstacles = new Set();
+      for (const obstacle of frame.mission_obstacles ?? []) {
+        activeObstacles.add(obstacle.id);
+        if (!missionObstacles.has(obstacle.id)) {
+          const asset = buildObstacleMesh(obstacle);
+          missionObstacles.set(obstacle.id, asset);
+          root.add(asset);
+        }
+      }
+      for (const [id, asset] of missionObstacles) asset.visible = activeObstacles.has(id);
       for (const track of marks) {
         track.mesh.visible = track.run === run;
         if (!track.mesh.visible) continue;

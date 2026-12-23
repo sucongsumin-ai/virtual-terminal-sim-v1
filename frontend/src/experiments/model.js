@@ -1,9 +1,14 @@
 // Browser support is limited to form validation. The Python server owns task physics.
 import schema from '../../../backend/engine/lab_schema.json' with { type: 'json' }
 import contract from '../../../backend/engine/lab_contract.json' with { type: 'json' }
-export const fields = schema.fields
+import missions from '../../../backend/engine/mission_catalog.json' with { type: 'json' }
+export const fields = { ...schema.fields, ...missions.fields }
+export const missionTasks = Object.entries(missions.tasks).map(([id, task]) => ({
+  id, ...task, tag: '车狗协同', content: task.car + task.dog, goal: task.finish,
+  gear: '机器车、机器狗、B210、板状天线',
+}))
 export function setup(id) {
-  const { scene, config } = schema.tasks[id]
+  const { scene, config } = schema.tasks[id] ?? missions.tasks[id]
   return { scene, config: { ...config } }
 }
 export const sceneFor = (id, c) =>
@@ -11,7 +16,9 @@ export const sceneFor = (id, c) =>
 const list = (s) => s.split(/[,，]/).map(Number)
 export function experimentRequest(id, config) {
   const settings = {};
-  for (const [name, key] of Object.entries(contract.settings)) {
+  for (const [name, key] of Object.entries({
+    ...contract.settings, message_wait_s: 'messageWait', delivery_deadline_s: 'deliveryLimit',
+  })) {
     if (!Object.hasOwn(config, key)) continue;
     const value = config[key];
     const choices = contract.choices[name];

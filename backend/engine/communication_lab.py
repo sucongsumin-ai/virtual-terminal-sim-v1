@@ -9,10 +9,18 @@ from types import SimpleNamespace
 from backend.engine.antenna_alignment import blockers_detail
 from backend.engine.device_profiles import profiles, radio_config
 from backend.engine.link_model import compute_link, load_link_config, snr_grade
+from backend.engine.mission_lab import mission_trials
 
 SCHEMA = json.loads(
     Path(__file__).with_name("lab_schema.json").read_text(encoding="utf8")
 )
+MISSIONS = json.loads(Path(__file__).with_name("mission_catalog.json").read_text(encoding="utf8"))
+SCHEMA["fields"].update(MISSIONS["fields"])
+SCHEMA["tasks"].update({
+    code: {"scene": spec["scene"], "config": spec["config"],
+           "metrics": [metric[0] for metric in spec["metrics"]]}
+    for code, spec in MISSIONS["tasks"].items()
+})
 C = 0.299792458
 
 
@@ -156,6 +164,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
         if speed != c.speed:
             notes.append(f"设备限速 {speed:g} m/s")
     frames, stages = [], []
+    mission_results = []
     elapsed = 0.0
     link_samples = {}
 
@@ -174,10 +183,10 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
         return 3.5 * math.sin(1.7 * k + x) - 2 * math.cos(0.8 * k - x)
 
     def link(
-        a, b, angle=0, extra=0, gain=0, jam=None, pair=("tx", "rx"), receive=False
+        a, b, angle=0, extra=0, gain=0, jam=None, pair=("tx", "rx"), receive=False, obstacles=()
     ):
         d = math.dist(tip(a), tip(b))
-        blockers = blockers_detail(tip(a), tip(b), scene, [])
+        blockers = blockers_detail(tip(a), tip(b), scene, obstacles)
         walls = len(blockers)
         budget = compute_link(
             d,
@@ -257,6 +266,13 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
         )
 
     for run in range(1, c.repeats + 1):
+        if task in MISSIONS["tasks"]:
+            keys = MISSIONS["tasks"][task]["metric_keys"]
+            for result in mission_trials(task, scene, c, car1, dog1, samples, link, emit, keys):
+                mission_results.append(dict(run=run, **result))
+            if run == 1:
+                notes.append("消息确认、临时故障及低电触发均由软件仿真产生。")
+            continue
         a, b = (
             (fixed(30, 75), fixed(60, 75))
             if sid == "open_range"
@@ -736,6 +752,7 @@ def simulate(task, settings, scenes, snapshot=None, *, check_deadline=None):
         scene=sid,
         stages=stages,
         frames=frames,
+        **({"mission_runs": mission_results} if mission_results else {}),
         notes=notes,
         antenna_timing=dict(switch_ms=ant.get("switchMs", getattr(c, "switchMs", 30)),
                             settle_ms=ant.get("settle", getattr(c, "settle", 15))),

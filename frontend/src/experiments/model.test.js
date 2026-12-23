@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { setup, validate, sceneFor } from './model.js'
+import { setup, validate, sceneFor, experimentRequest, missionTasks } from './model.js'
 import { createPresentation, presentationSample, playbackTime } from './playback.js'
 const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
 const tasks = read('./tasks.json')
@@ -10,6 +10,20 @@ test('browser defaults use the Python task catalog', () => {
   assert.equal(new Set(tasks.map((t) => setup(t.id).scene)).size, 10)
   for (const t of tasks) assert.equal(validate(t.id, setup(t.id).config), undefined)
   assert.equal(sceneFor('S01-01', { site: '室外试验场' }), 'open_range')
+})
+test('all twenty cooperative missions use the existing experiment gateway and scenes', () => {
+  assert.equal(missionTasks.length, 20)
+  assert.equal(new Set(missionTasks.map(t => setup(t.id).scene)).size, 10)
+  for (const task of missionTasks) {
+    const { config, scene } = setup(task.id)
+    assert.equal(validate(task.id, config), undefined)
+    const request = experimentRequest(task.id, config)
+    assert.equal(request.operation, 'experiment.run')
+    assert.equal(request.parameters.task_code, task.id)
+    assert.equal(request.parameters.scene.scene_id, scene)
+    assert.equal(request.parameters.settings.delivery_deadline_s, config.deliveryLimit)
+    assert.equal(request.parameters.settings.message_wait_s, config.messageWait)
+  }
 })
 test('invalid range, list or state cannot run', () => {
   for (const [id, patch] of [

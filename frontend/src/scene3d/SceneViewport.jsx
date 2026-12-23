@@ -143,6 +143,15 @@ function createPulseMarker(colorHex) {
   return { group, wave, waveMat };
 }
 
+function showPulseMarker(pulse, point, now) {
+  pulse.group.visible = true;
+  pulse.group.position.set(point[0], point[2] + 0.045, point[1]);
+  const phase = (now * 0.0022) % 1;
+  const scale = .85 + phase * 1.15;
+  pulse.wave.scale.set(scale, scale, 1);
+  pulse.waveMat.opacity = (1 - phase) * 0.7;
+}
+
 function createCoopBeam(pairMode = false) {
   const positions = new Float32Array(6);
   const geometry = new THREE.BufferGeometry();
@@ -1222,7 +1231,8 @@ const SceneViewport = React.memo(function SceneViewport({
       const presentExperiment = inSeries ? renderExperiment(labClock?.current, now, experimentPlaying, live?.terminals)
         ?? sampledExperiment : null;
       const liveSnap = inSeries ? presentExperiment : live;
-      t.pathGroup.visible = !inSeries;
+      const missionLayer = Boolean(presentExperiment?.frame.actors);
+      t.pathGroup.visible = !inSeries || missionLayer;
       const rawTel = liveSnap?.terminals;
       const cs = liveSnap?.coopState;
       const pair = liveSnap?.linkState ?? liveSnap?.alignment;
@@ -1231,7 +1241,15 @@ const SceneViewport = React.memo(function SceneViewport({
       // 1. Time-buffered smooth interpolation for robots + fixed-buffer trail/plan updates
       for (const { id, model, isUgv } of robotDefs) {
         const data = rawTel?.[id];
-        if (!data || (sd && data.scene_id !== sd.scene_id)) continue;
+        if (!data || (sd && data.scene_id !== sd.scene_id)) {
+          if (missionLayer) {
+            const path = pathBuffers[id];
+            path.pulse.group.visible = false;
+            if (path.trail.count) writePointsToLineBuffer(path.trail, []);
+            if (path.plan.count) writePointsToLineBuffer(path.plan, []);
+          }
+          continue;
+        }
 
         let vs = visualStates[id];
         if (!vs) {
@@ -1285,7 +1303,8 @@ const SceneViewport = React.memo(function SceneViewport({
             writePointsToLineBuffer(pb.trail, []);
           }
           if (pb.plan.count > 0) writePointsToLineBuffer(pb.plan, []);
-          pb.pulse.group.visible = false;
+          if (data.mission_target) showPulseMarker(pb.pulse, data.mission_target, now);
+          else pb.pulse.group.visible = false;
         } else {
           const key = `${data.scene_id}:${data.task_id}`;
           const curPt = [vs.pose.x, (vs.pose.z || 0) + 0.06, vs.pose.y];
@@ -1322,12 +1341,7 @@ const SceneViewport = React.memo(function SceneViewport({
             if (n >= 2) pb.plan.line.computeLineDistances();
 
             const endPt = plan[plan.length - 1];
-            pb.pulse.group.visible = true;
-            pb.pulse.group.position.set(endPt[0], (endPt[2] || 0) + 0.045, endPt[1]);
-            const pulseT = (now * 0.0022) % 1;
-            const scale = 0.85 + pulseT * 1.15;
-            pb.pulse.wave.scale.set(scale, scale, 1);
-            pb.pulse.waveMat.opacity = (1 - pulseT) * 0.7;
+            showPulseMarker(pb.pulse, endPt, now);
           } else {
             if (pb.plan.count > 0) writePointsToLineBuffer(pb.plan, []);
             pb.pulse.group.visible = false;
