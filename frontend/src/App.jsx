@@ -873,6 +873,7 @@ export default function App() {
           onExitSeries={exitSeries}
           replayActive={Boolean(replay)} readOnly={readOnly} ensureExperimentScene={ensureExperimentScene}
           telemetry={labActive ? labFrame?.terminals : replaySnap ? replaySnap.terminals : telemetry}
+          liveTerminals={labActive && wsConnected && !replay ? telemetry : undefined}
           coopState={replay ? null : coopState}
           alignment={replaySnap ? replaySnap.linkState : linkState}
           alignmentMode={alignmentMode}

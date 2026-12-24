@@ -84,6 +84,7 @@ export default function ControlPanel({
   ensureExperimentScene,
   sceneData,
   telemetry,
+  liveTerminals,
   coopState,
   alignment,
   alignmentMode = 'off',
@@ -417,24 +418,40 @@ export default function ControlPanel({
               const stateLabel = STATE_LABELS[state] || state || '等待遥测';
               const batteryPct = Number.isFinite(terminal?.battery_pct) ? Math.round(terminal.battery_pct) : null;
               const battery = batteryPct == null ? '—' : `${batteryPct}%`;
-              const batterySource = batteryPct == null ? '本次仿真无电量数据' : '本次仿真电量';
+              const live = liveTerminals?.[id];
+              const liveState = live?.task_state;
+              const liveStateLabel = STATE_LABELS[liveState] ?? liveState ?? '等待遥测';
+              const liveBattery = Number.isFinite(live?.battery_pct) ? `${Math.round(live.battery_pct)}%` : '—';
+              const cardLabel = seriesPanel
+                ? `${id} 仿真${stateLabel}，仿真电量 ${battery}，实时${liveStateLabel}，实时电量 ${liveBattery}`
+                : `${id} ${stateLabel} ${battery}`;
               return (
                 <button key={id} type="button" className="terminal-card"
                   aria-pressed={selectedTerminal === id}
-                  aria-label={`${id} ${stateLabel} ${battery}`}
-                  title={seriesPanel ? `${stateLabel} · ${batterySource}` : stateLabel} style={{ '--terminal-color': color }}
+                  aria-label={cardLabel}
+                  title={seriesPanel ? '实时状态来自自由仿真终端遥测' : stateLabel} style={{ '--terminal-color': color }}
                   onClick={() => { onSelectTerminal(id); onFocusTerminal?.(id); }}>
                   <span className="terminal-card-row">
                     <span className="terminal-dot" data-state={state} />
                     <strong>{id}</strong>
-                    <span className={`state-pill ${state || ''}`}>{STATE_SHORT[state] || '—'}</span>
+                    <span className={`state-pill ${state || ''}`}>{seriesPanel && '仿真 '}{STATE_SHORT[state] || '—'}</span>
                   </span>
                   <span className="terminal-card-row">
+                    {seriesPanel && <span>仿真电量</span>}
                     <span className="terminal-battery">{battery}</span>
-                    <span className="terminal-battery-bar" aria-hidden="true">
-                      <span style={{ width: `${batteryPct ?? 0}%` }} />
-                    </span>
+                    {(!seriesPanel || batteryPct != null) && (
+                      <span className="terminal-battery-bar" aria-hidden="true">
+                        <span style={{ width: `${batteryPct ?? 0}%` }} />
+                      </span>
+                    )}
                   </span>
+                  {seriesPanel && (
+                    <span className="terminal-card-row">
+                      <span>实时</span>
+                      <span>{STATE_SHORT[liveState] ?? liveStateLabel}</span>
+                      <span className="terminal-battery">{liveBattery}</span>
+                    </span>
+                  )}
                 </button>
               );
             })}
