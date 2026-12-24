@@ -417,11 +417,12 @@ export default function ControlPanel({
               const stateLabel = STATE_LABELS[state] || state || '等待遥测';
               const batteryPct = Number.isFinite(terminal?.battery_pct) ? Math.round(terminal.battery_pct) : null;
               const battery = batteryPct == null ? '—' : `${batteryPct}%`;
+              const batterySource = batteryPct == null ? '本次仿真无电量数据' : '本次仿真电量';
               return (
                 <button key={id} type="button" className="terminal-card"
                   aria-pressed={selectedTerminal === id}
                   aria-label={`${id} ${stateLabel} ${battery}`}
-                  title={seriesPanel ? `${stateLabel} · 电量来自主仿真终端遥测` : stateLabel} style={{ '--terminal-color': color }}
+                  title={seriesPanel ? `${stateLabel} · ${batterySource}` : stateLabel} style={{ '--terminal-color': color }}
                   onClick={() => { onSelectTerminal(id); onFocusTerminal?.(id); }}>
                   <span className="terminal-card-row">
                     <span className="terminal-dot" data-state={state} />

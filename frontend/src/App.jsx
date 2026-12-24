@@ -725,8 +725,8 @@ export default function App() {
   const labActive = Boolean(lab.task);
   const visibleScene = lab.scene && lab.scene.scene_id !== sceneData?.scene_id
     ? lab.scene : sceneData;
-  const labFrame = useMemo(() => experimentFrame(lab.data, lab.index, lab.playing, telemetry),
-    [lab.data, lab.index, lab.playing, telemetry]);
+  const labFrame = useMemo(() => experimentFrame(lab.data, lab.index, lab.playing),
+    [lab.data, lab.index, lab.playing]);
   const initialLabTerminal = useMemo(() => {
     if (!lab.data) return null;
     const terminals = experimentFrame(lab.data, 0).terminals;

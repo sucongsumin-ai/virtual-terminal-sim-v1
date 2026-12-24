@@ -18,7 +18,7 @@ function sameStagePoint(data, index, key, frame) {
   return other?.stage === frame.stage ? other[key] || frame[key] : frame[key];
 }
 
-export function experimentFrame(data, index, playing, liveTerminals, sample) {
+export function experimentFrame(data, index, playing, sample) {
   const frame = sample?.frame ?? data?.frames[index];
   if (!frame) return null;
   const terminals = {};
@@ -60,7 +60,7 @@ export function experimentFrame(data, index, playing, liveTerminals, sample) {
       pose: { x, y, z, yaw, roll: 0, pitch: actor?.pitch ?? (id === 'dog_01' ? -(frame.tilt || 0) : 0) },
       task_state: taskState,
       speed_mps: taskState === 'MOVING' ? actor?.speed ?? (data.config.speed || 1) : 0,
-      battery_pct: actor?.battery ?? liveTerminals?.[id]?.battery_pct ?? null,
+      battery_pct: actor?.battery ?? null,
       extra: {
         lift_height: height, gimbal_yaw: degrees(heading) - yaw,
         gimbal_pitch: degrees(pitch) - (actor?.pitch ?? 0), posture, series_pose: true,
@@ -75,12 +75,12 @@ export function experimentFrame(data, index, playing, liveTerminals, sample) {
     antennaPhase: sample?.phase, arrayState: sample?.arrayState ?? frame.state, relayHop: sample?.relayHop };
 }
 
-export function renderExperiment(clock, now, playing, liveTerminals) {
+export function renderExperiment(clock, now, playing) {
   if (!clock) return null;
   const { data, presentation } = clock;
   const sample = presentationSample(data, presentation, playbackTime(clock, now),
     clock.startedAt === null && !playing ? clock.index : null);
-  return experimentFrame(data, sample.index, playing, liveTerminals, sample);
+  return experimentFrame(data, sample.index, playing, sample);
 }
 
 function createCoverageMarks(root, data) {

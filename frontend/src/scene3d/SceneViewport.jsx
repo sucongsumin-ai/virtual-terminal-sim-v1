@@ -1228,7 +1228,7 @@ const SceneViewport = React.memo(function SceneViewport({
         labPlaying: experimentPlaying,
       } = stateRef.current;
       const live = liveTelRef.current?.current;
-      const presentExperiment = inSeries ? renderExperiment(labClock?.current, now, experimentPlaying, live?.terminals)
+      const presentExperiment = inSeries ? renderExperiment(labClock?.current, now, experimentPlaying)
         ?? sampledExperiment : null;
       const liveSnap = inSeries ? presentExperiment : live;
       const missionLayer = Boolean(presentExperiment?.frame.actors);
@@ -2100,7 +2100,7 @@ const SceneViewport = React.memo(function SceneViewport({
               color: observed.battery == null ? '#94a3b8' : observed.battery < 25 ? '#f87171' : '#16a34a',
               fontWeight: 700,
             }}
-            title={seriesActive ? '电量来自主仿真终端遥测' : undefined}
+            title={seriesActive ? (observed.battery == null ? '本次仿真无电量数据' : '本次仿真电量') : undefined}
           >
             {observed.battery == null ? '—' : `${observed.battery}%`}
           </span>
